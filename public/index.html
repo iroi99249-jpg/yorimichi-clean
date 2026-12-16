@@ -48,58 +48,61 @@
 
   /* ---------- HUD ---------- */
   #hud { position: fixed; inset: 0; z-index: 10; pointer-events: none; display: none; }
-  #topLeft { position: absolute; top: calc(10px + env(safe-area-inset-top)); left: 12px;
-    display: flex; flex-direction: column; gap: 6px; max-width: 62vw; }
-  .chipRow { display: flex; gap: 6px; flex-wrap: wrap; }
-  .chip { background: rgba(17,21,28,.62); backdrop-filter: blur(8px); border: 1px solid rgba(85,214,245,.35);
-    border-radius: 999px; padding: 5px 12px; font-size: 13px; white-space: nowrap; }
+  #topLeft { position: absolute; top: calc(8px + env(safe-area-inset-top)); left: 10px; max-width: 60vw; }
+  #statusPanel { background: rgba(17,21,28,.6); backdrop-filter: blur(8px);
+    border: 1px solid rgba(85,214,245,.32); border-radius: 14px; padding: 7px 11px 8px;
+    font-size: 12.5px; line-height: 1.35; }
+  #resLine { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; row-gap: 1px; white-space: nowrap; }
+  #resLine .gold { color: #FFD166; font-weight: 800; font-size: 14px; }
+  #resLine .pend { color: #9AAAB8; font-size: 10.5px; }
+  #matRow { display: inline-flex; gap: 10px; }
+  #matRow b { color: #55D6F5; }
+  #lvLine { display: flex; align-items: baseline; gap: 9px; font-size: 11.5px; color: #B9CBD6;
+    margin-top: 3px; white-space: nowrap; }
+  #lvLine b { color: #55D6F5; font-size: 13px; }
+  #lvLine #xpVal { color: #8FA3B0; font-size: 10.5px; }
+  #lvLine #countChip b, #lvLine #totalChip b { color: #EAF6F8; font-size: 11.5px; }
+  #xpOuter { height: 5px; margin-top: 4px; }
+  .chip { background: rgba(17,21,28,.6); backdrop-filter: blur(8px); border: 1px solid rgba(85,214,245,.32);
+    border-radius: 999px; padding: 4px 10px; font-size: 12px; white-space: nowrap; }
   .chip b { color: #55D6F5; }
-  .chip .gold { color: #FFD166; font-weight: 700; }
-  .chip .pend { color: #9AAAB8; font-size: 11px; }
-  #lvBox { background: rgba(17,21,28,.62); backdrop-filter: blur(8px); border: 1px solid rgba(85,214,245,.35);
-    border-radius: 14px; padding: 7px 12px 9px; width: 196px; max-width: 62vw; }
-  #lvLine { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 5px; }
-  #lvLine b { color: #55D6F5; font-size: 14px; }
   .barOuter { height: 9px; border-radius: 99px; background: rgba(255,255,255,.14); overflow: hidden; }
   .barFill { height: 100%; width: 0%; border-radius: 99px; transition: width .45s cubic-bezier(.22,1,.36,1); }
   #xpFill { background: linear-gradient(90deg, #55D6F5, #8CE99A); }
 
-  #gaugeBox { position: absolute; top: calc(10px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
-    width: min(340px, 44vw); background: rgba(17,21,28,.62); backdrop-filter: blur(8px);
-    border: 1px solid rgba(140,233,154,.45); border-radius: 16px; padding: 7px 14px 10px; text-align: center; }
-  #gaugeLabel { font-size: 12px; margin-bottom: 5px; }
+  #gaugeBox { display: flex; align-items: center; gap: 7px; margin-top: 6px; font-size: 11px; color: #B9CBD6; }
+  #gaugeLabel { white-space: nowrap; }
   #gaugeLabel b { color: #8CE99A; }
-  #gaugeOuter { height: 13px; }
-  #gaugeFill { background: linear-gradient(90deg, #51CF66, #B2F2BB); box-shadow: 0 0 12px rgba(140,233,154,.7); }
-  @media (max-width: 720px) {
-    #gaugeBox { top: auto; bottom: calc(150px + env(safe-area-inset-bottom)); width: min(300px, 62vw); }
-    body.touch #gaugeBox { bottom: calc(248px + env(safe-area-inset-bottom)); }
-  }
+  #gaugeOuter { flex: 1; height: 6px; min-width: 44px; }
+  #gaugeFill { background: linear-gradient(90deg, #51CF66, #B2F2BB); box-shadow: 0 0 8px rgba(140,233,154,.7); }
 
-  #topRight { position: absolute; top: calc(10px + env(safe-area-inset-top)); right: 12px;
-    display: flex; flex-direction: column; align-items: flex-end; gap: 7px; }
-  #minimap { width: 148px; height: 148px; border-radius: 50%; border: 2px solid rgba(85,214,245,.55);
+  #topRight { position: absolute; top: calc(8px + env(safe-area-inset-top)); right: 10px;
+    display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+  #minimap { width: 104px; height: 104px; border-radius: 50%; border: 2px solid rgba(85,214,245,.55);
     background: rgba(17,21,28,.55); backdrop-filter: blur(6px); box-shadow: 0 8px 24px rgba(0,0,0,.35); }
-  @media (max-width: 720px) { #minimap { width: 104px; height: 104px; } }
-  #sideBtns { display: flex; gap: 6px; pointer-events: auto; }
-  .sideBtn { position: relative; width: 48px; height: 48px; border-radius: 15px; font-size: 21px; cursor: pointer;
+  @media (max-width: 720px) { #minimap { width: 72px; height: 72px; } }
+  #sideBtns { display: flex; flex-direction: column; gap: 6px; pointer-events: auto; }
+  .sideBtn { position: relative; width: 42px; height: 42px; border-radius: 13px; font-size: 19px; cursor: pointer;
     background: rgba(17,21,28,.66); backdrop-filter: blur(8px); border: 1px solid rgba(255,255,255,.22); color: #EAF6F8; }
   .sideBtn:active { background: rgba(85,214,245,.4); }
   .sideBtn .badge { position: absolute; top: -5px; right: -5px; min-width: 19px; height: 19px; padding: 0 5px;
     border-radius: 99px; background: #FFD166; color: #4A3200; font-size: 11px; font-weight: 800;
     display: flex; align-items: center; justify-content: center; }
-  #guideChip { pointer-events: none; display: flex; align-items: center; gap: 7px; }
-  #guideArrow { display: inline-block; font-size: 16px; color: #FFD166; transition: transform .12s linear; }
-  #clockChip { font-size: 12px; }
+  #guideChip { pointer-events: none; display: flex; align-items: center; gap: 5px;
+    padding: 3px 9px; font-size: 11.5px; }
+  #guideArrow { display: inline-block; font-size: 13px; color: #FFD166; transition: transform .12s linear; }
+  #clockChip { font-size: 11px; padding: 2px 8px; color: #B9CBD6; }
 
   /* チャット */
-  #chatLog { position: absolute; left: 12px; bottom: calc(126px + env(safe-area-inset-bottom));
-    width: min(330px, 70vw); max-height: 32vh; overflow-y: auto; display: flex; flex-direction: column;
+  #chatLog { position: absolute; left: 10px; bottom: calc(104px + env(safe-area-inset-bottom));
+    width: min(300px, 64vw); max-height: 26vh; overflow-y: auto; display: flex; flex-direction: column;
     gap: 4px; pointer-events: auto; scrollbar-width: none; }
   #chatLog::-webkit-scrollbar { display: none; }
-  body.touch #chatLog { bottom: calc(264px + env(safe-area-inset-bottom)); max-height: 24vh; }
-  .logLine { background: rgba(17,21,28,.55); backdrop-filter: blur(6px); border-radius: 10px;
-    padding: 5px 10px; font-size: 13px; line-height: 1.45; word-break: break-word; }
+  body.touch #chatLog { bottom: calc(218px + env(safe-area-inset-bottom)); max-height: 20vh; }
+  .logLine { background: rgba(17,21,28,.5); backdrop-filter: blur(6px); border-radius: 10px;
+    padding: 4px 9px; font-size: 12.5px; line-height: 1.4; word-break: break-word;
+    transition: opacity .6s ease; }
+  .logLine.fade { opacity: 0; }
   .logLine .who { font-weight: 700; }
   .logLine.system { color: #B9CBD6; font-size: 12px; }
   .logLine.feed { color: #FFE8A3; font-size: 12px; border: 1px solid rgba(255,209,102,.35); }
@@ -110,24 +113,24 @@
   #stampRow.open { display: flex; }
   .stampBtn { background: rgba(17,21,28,.65); border: 1px solid rgba(255,255,255,.2); color: #fff;
     border-radius: 999px; width: 44px; height: 44px; font-size: 19px; cursor: pointer; }
-  #chatRow { display: flex; gap: 8px; width: min(540px, 100%); pointer-events: auto; }
-  body.touch #chatRow { width: min(540px, calc(100% - 128px)); margin-left: 128px; }
-  #chatInput { flex: 1; min-width: 0; font-size: 16px; padding: 11px 16px; border-radius: 999px;
+  #chatRow { display: flex; gap: 6px; width: min(480px, 100%); pointer-events: auto; }
+  body.touch #chatRow { width: min(480px, calc(100% - 112px)); margin-left: 112px; }
+  #chatInput { flex: 1; min-width: 0; font-size: 16px; padding: 8px 14px; border-radius: 999px;
     border: 1px solid rgba(85,214,245,.45); background: rgba(17,21,28,.68); backdrop-filter: blur(8px);
     color: #EAF6F8; outline: none; }
   #chatInput::placeholder { color: #8FA3B0; }
-  .roundBtn { font-size: 15px; font-weight: 700; padding: 0 18px; border: none; border-radius: 999px;
-    background: #55D6F5; color: #07303F; cursor: pointer; min-height: 46px; }
-  #stampToggle { background: rgba(17,21,28,.68); border: 1px solid rgba(255,255,255,.22); color: #fff; padding: 0 14px; }
+  .roundBtn { font-size: 14px; font-weight: 700; padding: 0 15px; border: none; border-radius: 999px;
+    background: #55D6F5; color: #07303F; cursor: pointer; min-height: 40px; }
+  #stampToggle { background: rgba(17,21,28,.68); border: 1px solid rgba(255,255,255,.22); color: #fff; padding: 0 12px; }
 
   /* 仮想スティック */
-  #stickBase { position: absolute; left: 24px; bottom: calc(96px + env(safe-area-inset-bottom));
-    width: 124px; height: 124px; border-radius: 50%; background: rgba(255,255,255,.09);
+  #stickBase { position: absolute; left: 20px; bottom: calc(84px + env(safe-area-inset-bottom));
+    width: 112px; height: 112px; border-radius: 50%; background: rgba(255,255,255,.09);
     border: 1px solid rgba(255,255,255,.28); display: none; pointer-events: none; }
-  #stickKnob { position: absolute; left: 50%; top: 50%; width: 54px; height: 54px; border-radius: 50%;
+  #stickKnob { position: absolute; left: 50%; top: 50%; width: 50px; height: 50px; border-radius: 50%;
     background: rgba(85,214,245,.8); box-shadow: 0 4px 14px rgba(0,0,0,.35); transform: translate(-50%,-50%); }
   body.touch #stickBase { display: block; }
-  #help { position: absolute; left: 12px; top: calc(196px + env(safe-area-inset-top)); font-size: 11px;
+  #help { position: absolute; left: 10px; top: calc(132px + env(safe-area-inset-top)); font-size: 11px;
     color: #C9DCE6; background: rgba(17,21,28,.45); border-radius: 10px; padding: 7px 10px; line-height: 1.65; }
   body.touch #help { display: none; }
 
@@ -213,11 +216,11 @@
     cursor: pointer; padding: 8px 16px; min-height: 40px; }
 
   /* トースト・演出 */
-  #toasts { position: fixed; z-index: 50; left: 50%; top: calc(86px + env(safe-area-inset-top));
+  #toasts { position: fixed; z-index: 50; left: 50%; top: calc(64px + env(safe-area-inset-top));
     transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 7px;
     pointer-events: none; width: min(92vw, 480px); }
   .toast { background: rgba(25,31,41,.94); border: 1px solid rgba(85,214,245,.5); color: #EAF6F8;
-    border-radius: 15px; padding: 11px 18px; font-size: 14px; font-weight: 700; text-align: center;
+    border-radius: 14px; padding: 9px 15px; font-size: 13px; font-weight: 700; text-align: center;
     line-height: 1.55; box-shadow: 0 14px 36px rgba(0,0,0,.45); animation: toastIn .32s cubic-bezier(.22,1,.36,1); }
   .toast.good { border-color: rgba(140,233,154,.65); }
   .toast.bad { border-color: rgba(255,143,163,.65); }
@@ -258,21 +261,21 @@
 
 <div id="hud">
   <div id="topLeft">
-    <div class="chipRow">
-      <div class="chip">🪙 <span class="gold" id="coinVal">0</span> コイン<span class="pend" id="pendVal"></span></div>
-      <div class="chip" id="countChip">👥 <b>1</b>人</div>
+    <div id="statusPanel">
+      <div id="resLine">
+        <span>🪙 <span class="gold" id="coinVal">0</span><span class="pend" id="pendVal"></span></span>
+        <span id="matRow"></span>
+      </div>
+      <div id="lvLine">
+        <span>Lv <b id="lvVal">1</b></span><span id="xpVal">XP 0</span>
+        <span id="countChip">👥 <b>1</b>人</span><span id="totalChip">🧹 <b>0</b>件</span>
+      </div>
+      <div class="barOuter" id="xpOuter"><div class="barFill" id="xpFill"></div></div>
+      <div id="gaugeBox">
+        <span id="gaugeLabel">✨ きれいさ <b id="gaugeVal">0%</b></span>
+        <div class="barOuter" id="gaugeOuter"><div class="barFill" id="gaugeFill"></div></div>
+      </div>
     </div>
-    <div class="chipRow" id="matRow"></div>
-    <div id="lvBox">
-      <div id="lvLine"><span>Lv <b id="lvVal">1</b></span><span id="xpVal">XP 0</span></div>
-      <div class="barOuter"><div class="barFill" id="xpFill"></div></div>
-    </div>
-    <div class="chipRow"><div class="chip" id="totalChip">🧹 累計作業 <b>0</b> 件</div></div>
-  </div>
-
-  <div id="gaugeBox">
-    <div id="gaugeLabel">✨ 街のきれいさ <b id="gaugeVal">0%</b></div>
-    <div class="barOuter" id="gaugeOuter"><div class="barFill" id="gaugeFill"></div></div>
   </div>
 
   <div id="topRight">
@@ -295,7 +298,7 @@
     <div id="stampRow"></div>
     <div id="chatRow">
       <button id="stampToggle" class="roundBtn" title="スタンプ">😊</button>
-      <input id="chatInput" maxlength="120" placeholder="チャットを入力…" autocomplete="off">
+      <input id="chatInput" maxlength="120" placeholder="チャット…" autocomplete="off">
       <button id="sendBtn" class="roundBtn">送信</button>
     </div>
   </div>
@@ -499,12 +502,12 @@ function costLack(cost) {
 /* ---------- HUD ---------- */
 function refreshHud() {
   $('coinVal').textContent = fmt(S.balance);
-  $('pendVal').textContent = S.pendingDelta ? `（${S.pendingDelta > 0 ? '+' : ''}${fmt(S.pendingDelta)} 反映待ち）` : '';
+  $('pendVal').textContent = S.pendingDelta ? ` (${S.pendingDelta > 0 ? '+' : ''}${fmt(S.pendingDelta)})` : '';
   const mats = materials();
   const keys = Object.keys(mats);
   const shown = keys.length ? keys : ['screw', 'sparkle'];
   $('matRow').innerHTML = shown.map((k) =>
-    `<div class="chip">${matMeta(k).icon} ${esc(matMeta(k).name)} <b>${fmt(mats[k] || 0)}</b></div>`).join('');
+    `<span>${matMeta(k).icon} <b>${fmt(mats[k] || 0)}</b></span>`).join('');
   const p = S.profile || {};
   const lv = p.level || 1;
   $('lvVal').textContent = lv;
@@ -515,7 +518,7 @@ function refreshHud() {
   else { pct = clamp((xp % 100), 0, 100); xpText = `XP ${fmt(xp)}`; }
   $('xpFill').style.width = pct + '%';
   $('xpVal').textContent = xpText;
-  $('totalChip').innerHTML = `🧹 累計作業 <b>${fmt(p.totalJobs || 0)}</b> 件`;
+  $('totalChip').innerHTML = `🧹 <b>${fmt(p.totalJobs || 0)}</b>件`;
   const gp = S.gaugeMax ? clamp(S.gauge / S.gaugeMax * 100, 0, 100) : 0;
   $('gaugeFill').style.width = gp + '%';
   $('gaugeVal').textContent = Math.round(gp) + '%';
@@ -1692,14 +1695,16 @@ function removePlayer(id) {
   S.players.delete(String(id));
   refreshHud();
 }
-function logLine(html, kind) {
+function logLine(html, kind, ttl) {
   const el = document.createElement('div');
   el.className = 'logLine' + (kind ? ' ' + kind : '');
   el.innerHTML = html;
   const log = $('chatLog');
   log.appendChild(el);
-  while (log.children.length > 40) log.firstChild.remove();
+  while (log.children.length > 24) log.firstChild.remove();
   log.scrollTop = log.scrollHeight;
+  const life = ttl || (kind ? 7000 : 14000);
+  setTimeout(() => { el.classList.add('fade'); setTimeout(() => el.remove(), 650); }, life);
 }
 function chatLine(id, name, color, text) {
   logLine(`<span class="who" style="color:${esc(color || '#55D6F5')}">${esc(name)}</span> ${esc(text)}`);
@@ -1800,8 +1805,7 @@ async function doJoin(isRejoin) {
       localStorage.setItem('cleanColor', selectedColor);
       $('joinScreen').style.display = 'none';
       $('hud').style.display = 'block';
-      logLine('🧹 よりみちクリーンへようこそ！光るマーカーの仕事に近づいて作業しよう', 'system');
-      logLine('📋 依頼掲示板（右上のボタン）にはボーナス付きの依頼もあるよ', 'system');
+      logLine('🧹 光るマーカーの仕事に近づいて作業しよう', 'system', 6000);
       toast('街に入ったよ！仕事のマーカーを目指そう 🧹', 'good');
     } else {
       toast('再接続したよ', 'good');
