@@ -20,7 +20,7 @@
   /* ---------- 入室画面 ---------- */
   #joinScreen { position: fixed; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center;
     background: linear-gradient(180deg, rgba(17,21,28,.18), rgba(17,21,28,.45)); padding: 16px; }
-  .joinCard { background: rgba(25,31,41,.88); backdrop-filter: blur(14px); color: #EAF6F8;
+  .joinCard { background: rgba(25,31,41,.88); color: #EAF6F8;
     border: 1px solid rgba(85,214,245,.4); border-radius: 26px; padding: 28px 26px 22px;
     width: min(400px, 100%); max-height: calc(100dvh - 32px); overflow-y: auto; text-align: center;
     box-shadow: 0 22px 60px rgba(0,0,0,.5); }
@@ -49,7 +49,7 @@
   /* ---------- HUD ---------- */
   #hud { position: fixed; inset: 0; z-index: 10; pointer-events: none; display: none; }
   #topLeft { position: absolute; top: calc(8px + env(safe-area-inset-top)); left: 10px; max-width: 60vw; }
-  #statusPanel { background: rgba(17,21,28,.6); backdrop-filter: blur(8px);
+  #statusPanel { background: rgba(17,21,28,.78);
     border: 1px solid rgba(85,214,245,.32); border-radius: 14px; padding: 7px 11px 8px;
     font-size: 12.5px; line-height: 1.35; }
   #resLine { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; row-gap: 1px; white-space: nowrap; }
@@ -63,7 +63,7 @@
   #lvLine #xpVal { color: #8FA3B0; font-size: 10.5px; }
   #lvLine #countChip b, #lvLine #totalChip b { color: #EAF6F8; font-size: 11.5px; }
   #xpOuter { height: 5px; margin-top: 4px; }
-  .chip { background: rgba(17,21,28,.6); backdrop-filter: blur(8px); border: 1px solid rgba(85,214,245,.32);
+  .chip { background: rgba(17,21,28,.78); border: 1px solid rgba(85,214,245,.32);
     border-radius: 999px; padding: 4px 10px; font-size: 12px; white-space: nowrap; }
   .chip b { color: #55D6F5; }
   .barOuter { height: 9px; border-radius: 99px; background: rgba(255,255,255,.14); overflow: hidden; }
@@ -79,11 +79,11 @@
   #topRight { position: absolute; top: calc(8px + env(safe-area-inset-top)); right: 10px;
     display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
   #minimap { width: 104px; height: 104px; border-radius: 50%; border: 2px solid rgba(85,214,245,.55);
-    background: rgba(17,21,28,.55); backdrop-filter: blur(6px); box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+    background: rgba(17,21,28,.75); box-shadow: 0 8px 24px rgba(0,0,0,.35); }
   @media (max-width: 720px) { #minimap { width: 72px; height: 72px; } }
   #sideBtns { display: flex; flex-direction: column; gap: 6px; pointer-events: auto; }
   .sideBtn { position: relative; width: 42px; height: 42px; border-radius: 13px; font-size: 19px; cursor: pointer;
-    background: rgba(17,21,28,.66); backdrop-filter: blur(8px); border: 1px solid rgba(255,255,255,.22); color: #EAF6F8; }
+    background: rgba(17,21,28,.8); border: 1px solid rgba(255,255,255,.22); color: #EAF6F8; }
   .sideBtn:active { background: rgba(85,214,245,.4); }
   .sideBtn .badge { position: absolute; top: -5px; right: -5px; min-width: 19px; height: 19px; padding: 0 5px;
     border-radius: 99px; background: #FFD166; color: #4A3200; font-size: 11px; font-weight: 800;
@@ -96,7 +96,7 @@
     gap: 4px; pointer-events: auto; scrollbar-width: none; }
   #chatLog::-webkit-scrollbar { display: none; }
   body.touch #chatLog { bottom: calc(218px + env(safe-area-inset-bottom)); max-height: 20vh; }
-  .logLine { background: rgba(17,21,28,.5); backdrop-filter: blur(6px); border-radius: 10px;
+  .logLine { background: rgba(17,21,28,.72); border-radius: 10px;
     padding: 4px 9px; font-size: 12.5px; line-height: 1.4; word-break: break-word;
     transition: opacity .6s ease; }
   .logLine.fade { opacity: 0; }
@@ -113,12 +113,12 @@
   #chatRow { display: flex; gap: 6px; width: min(480px, 100%); pointer-events: auto; }
   body.touch #chatRow { width: min(480px, calc(100% - 112px)); margin-left: 112px; }
   #chatInput { flex: 1; min-width: 0; font-size: 16px; padding: 8px 14px; border-radius: 999px;
-    border: 1px solid rgba(85,214,245,.45); background: rgba(17,21,28,.68); backdrop-filter: blur(8px);
+    border: 1px solid rgba(85,214,245,.45); background: rgba(17,21,28,.82);
     color: #EAF6F8; outline: none; }
   #chatInput::placeholder { color: #8FA3B0; }
   .roundBtn { font-size: 14px; font-weight: 700; padding: 0 15px; border: none; border-radius: 999px;
     background: #55D6F5; color: #07303F; cursor: pointer; min-height: 40px; }
-  #stampToggle { background: rgba(17,21,28,.68); border: 1px solid rgba(255,255,255,.22); color: #fff; padding: 0 12px; }
+  #stampToggle { background: rgba(17,21,28,.82); border: 1px solid rgba(255,255,255,.22); color: #fff; padding: 0 12px; }
 
   /* 仮想スティック */
   #stickBase { position: absolute; left: 20px; bottom: calc(84px + env(safe-area-inset-bottom));
@@ -147,8 +147,7 @@
   #panelWrap { position: fixed; inset: 0; z-index: 25; display: none; align-items: flex-end; justify-content: center;
     background: rgba(8,11,16,.45); }
   #panelWrap.open { display: flex; }
-  .panel { width: min(560px, 100%); max-height: 82dvh; overflow-y: auto; background: rgba(25,31,41,.96);
-    backdrop-filter: blur(16px); border: 1px solid rgba(85,214,245,.4); border-bottom: none;
+  .panel { width: min(560px, 100%); max-height: 82dvh; overflow-y: auto; background: rgba(25,31,41,.96); border: 1px solid rgba(85,214,245,.4); border-bottom: none;
     border-radius: 24px 24px 0 0; padding: 18px 18px calc(20px + env(safe-area-inset-bottom)); }
   @media (min-width: 721px) {
     #panelWrap { align-items: center; }
@@ -192,8 +191,7 @@
   #miniWrap { position: fixed; inset: 0; z-index: 26; display: none; align-items: flex-end; justify-content: center;
     pointer-events: none; padding: 0 14px calc(108px + env(safe-area-inset-bottom)); }
   #miniWrap.open { display: flex; }
-  #miniCard { pointer-events: auto; width: min(430px, 100%); background: rgba(25,31,41,.94);
-    backdrop-filter: blur(14px); border: 1px solid rgba(255,209,102,.55); border-radius: 24px;
+  #miniCard { pointer-events: auto; width: min(430px, 100%); background: rgba(25,31,41,.94); border: 1px solid rgba(255,209,102,.55); border-radius: 24px;
     padding: 16px 18px 18px; text-align: center; box-shadow: 0 20px 50px rgba(0,0,0,.5); }
   #miniTitle { font-size: 18px; font-weight: 800; }
   #miniHint { color: #B9CBD6; font-size: 13px; margin: 4px 0 12px; line-height: 1.55; }
@@ -226,7 +224,30 @@
   #bonusFlash { position: fixed; inset: 0; z-index: 45; pointer-events: none; opacity: 0;
     background: radial-gradient(circle at 50% 42%, rgba(255,236,170,.75), rgba(255,209,102,0) 62%); }
   .confetti { position: fixed; z-index: 46; width: 9px; height: 14px; border-radius: 2px; pointer-events: none; }
+  /* メンテナンス／アップデート画面 */
+  #maintWrap { position: fixed; inset: 0; z-index: 80; display: none; align-items: center;
+    justify-content: center; background: rgba(10,14,20,.82); padding: 18px; }
+  #maintWrap.open { display: flex; }
+  .maintCard { width: min(400px, 100%); text-align: center; background: #191F29;
+    border: 1px solid rgba(85,214,245,.45); border-radius: 24px; padding: 30px 24px 24px;
+    box-shadow: 0 22px 60px rgba(0,0,0,.55); }
+  .maintCard .mIcon { font-size: 46px; }
+  .maintCard h2 { margin: 8px 0 6px; font-size: 22px; }
+  .maintCard p { margin: 0 0 6px; color: #B9CBD6; font-size: 13.5px; line-height: 1.7; }
+  .maintSpin { width: 34px; height: 34px; margin: 16px auto 4px; border-radius: 50%;
+    border: 4px solid rgba(85,214,245,.25); border-top-color: #55D6F5;
+    animation: maintSpin 0.9s linear infinite; }
+  @keyframes maintSpin { to { transform: rotate(360deg); } }
+  #maintReload { display: none; margin-top: 16px; width: 100%; min-height: 50px; border: none;
+    border-radius: 14px; background: #55D6F5; color: #07303F; font-size: 16px; font-weight: 800;
+    cursor: pointer; }
+  .qualityRow { display: flex; gap: 6px; margin: 6px 0 14px; }
+  .qualityBtn { flex: 1; padding: 10px 4px; border-radius: 12px; border: 1px solid rgba(255,255,255,.18);
+    background: rgba(255,255,255,.05); color: #B9CBD6; font-size: 13px; font-weight: 700;
+    cursor: pointer; min-height: 44px; }
+  .qualityBtn.active { background: rgba(85,214,245,.22); border-color: #55D6F5; color: #EAF6F8; }
   @media (prefers-reduced-motion: reduce) {
+    .maintSpin { animation: none; }
     #workBtn { animation: none; }
     .toast { animation: none; }
   }
@@ -276,7 +297,7 @@
   </div>
 
   <div id="topRight">
-    <canvas id="minimap" width="296" height="296"></canvas>
+    <canvas id="minimap" width="192" height="192"></canvas>
     <div id="sideBtns">
       <button class="sideBtn" id="reqBtn" title="依頼掲示板">📋<span class="badge hidden" id="reqBadge">0</span></button>
       <button class="sideBtn" id="shopBtn" title="道具ショップ">🛠</button>
@@ -310,6 +331,16 @@
     <div class="barOuter" id="miniBarOuter"><div class="barFill" id="miniFill"></div></div>
     <button id="miniAction">タップ！</button>
     <button id="miniCancel">やめる</button>
+  </div>
+</div>
+
+<div id="maintWrap">
+  <div class="maintCard">
+    <div class="mIcon">🧹</div>
+    <h2 id="maintTitle">メンテナンス中です</h2>
+    <p id="maintMsg">アップデート中だよ。終わったら自動で戻るから、少し待ってね。</p>
+    <div class="maintSpin" id="maintSpin"></div>
+    <button id="maintReload">再読み込みする</button>
   </div>
 </div>
 
@@ -420,7 +451,11 @@ const S = {
   working: null,       // ミニ操作中
   es: null, esRetry: 0, heartbeatFails: 0, rejoining: false,
   serverOffset: 0,     // serverTime - Date.now()
+  maintenance: false, updateReady: false, serverDown: false,
 };
+/* サーバーが配信時に置き換える。古いページが新しいサーバーと話すと
+   version不一致になり、アップデート案内を出す。 */
+const CLIENT_VERSION = '__CLEAN_APP_VERSION__';
 const serverNow = () => Date.now() + S.serverOffset;
 const myPlayer = () => (S.myId && S.players.get(S.myId)) || null;
 const materials = () => (S.profile && S.profile.materials) || {};
@@ -433,6 +468,7 @@ async function api(path, body) {
   });
   let data = null;
   try { data = await res.json(); } catch (_) {}
+  if (data) checkServerState(data);
   if (!res.ok || (data && data.ok === false)) {
     const err = new Error((data && (data.error || data.message)) || ('通信エラー (' + res.status + ')'));
     err.status = res.status; err.data = data;
@@ -441,6 +477,138 @@ async function api(path, body) {
   return data || {};
 }
 const auth = () => ({ id: S.myId, token: S.token });
+
+/* ================================================================
+   メンテナンス中・アップデート中の表示
+   - 管理者がメンテON / デプロイでサーバーに届かない間は画面を止めて表示
+   - 復旧したら自動で再接続。バージョンが変わっていたら再読み込み案内
+   - 作業完了の送信が失敗したら保留して、復旧後に同じtxIdで再送する
+     （サーバー側の署名チケットで再起動をまたいでも確定できる）
+   ================================================================ */
+let maintPollTimer = null;
+let maintKind = null;
+function showMaint(kind, message) {
+  maintKind = kind;
+  S.maintenance = kind !== null;
+  const wrap = $('maintWrap');
+  if (!kind) { wrap.classList.remove('open'); return; }
+  $('maintTitle').textContent =
+    kind === 'update' ? 'アップデートしました' :
+    kind === 'down' ? 'アップデート中です' : 'メンテナンス中です';
+  $('maintMsg').textContent = message || (
+    kind === 'update' ? '新しいバージョンになったよ。再読み込みしてね。' :
+    'アップデート中だよ。終わったら自動で戻るから、少し待ってね。' +
+    (loadPending() ? '作業の完了は保留中だよ。復旧したら自動で送るね。' : ''));
+  $('maintSpin').style.display = kind === 'update' ? 'none' : 'block';
+  $('maintReload').style.display = kind === 'update' ? 'block' : 'none';
+  wrap.classList.add('open');
+}
+$('maintReload').onclick = () => location.reload();
+function hideMaint() { maintKind = null; S.maintenance = false; $('maintWrap').classList.remove('open'); }
+
+function loadPending() {
+  try { return JSON.parse(localStorage.getItem('cleanPendingWork') || 'null'); }
+  catch (_) { return null; }
+}
+function savePending(w) {
+  try { localStorage.setItem('cleanPendingWork', JSON.stringify(w)); } catch (_) {}
+}
+function clearPending() {
+  try { localStorage.removeItem('cleanPendingWork'); } catch (_) {}
+}
+let flushingPending = false;
+async function flushPending() {
+  const pend = loadPending();
+  if (!pend || flushingPending || !S.joined || S.working) return false;
+  if (pend.exp && Date.now() > pend.exp) {
+    clearPending();
+    toast('保留していた作業の期限が切れちゃったよ', 'bad');
+    return false;
+  }
+  flushingPending = true;
+  try {
+    const d = await api('/api/job/complete', Object.assign(auth(), {
+      jobId: pend.jobId, txId: pend.txId, ticket: pend.ticket,
+    }));
+    clearPending();
+    removeJob(pend.jobId);
+    applyProfile(d.profile, d.balance, d.pendingDelta);
+    if (d.gauge != null) normalizeGauge(d.gauge);
+    refreshHud();
+    toast(`🎉 保留していた「${esc(pend.label || 'お仕事')}」が完了したよ！<br>🪙 +${fmt(d.reward || 0)}コイン`, 'good', 4600);
+    sfx.done();
+    return true;
+  } catch (e) {
+    /* 503（メンテ中）・通信失敗・再入室直後は保留のまま次回に再送 */
+    if (e.status === 400 || e.status === 404) {
+      clearPending();
+      toast('保留していた作業を確定できなかったよ: ' + esc(e.message), 'bad');
+    }
+    return false;
+  } finally { flushingPending = false; }
+}
+
+function versionMismatch(data) {
+  return !!(data && data.version && !CLIENT_VERSION.includes('__')
+    && data.version !== CLIENT_VERSION);
+}
+async function handleUpdateReady() {
+  if (S.updateReady) return;
+  S.updateReady = true;
+  /* 保留中の完了があれば先に送ってから再読み込みする */
+  if (loadPending() && S.joined) {
+    showMaint('down', 'アップデート中だよ。作業の完了を送ってから再読み込みするね。');
+    await flushPending();
+  }
+  showMaint('update');
+  setTimeout(() => location.reload(), 3000);
+}
+function checkServerState(data) {
+  if (!data) return;
+  if (versionMismatch(data)) { handleUpdateReady(); return; }
+  if (data.maintenance && data.maintenance.on) {
+    showMaint('maintenance', data.maintenance.message ||
+      'メンテナンス中だよ。終わったら自動で戻るから、少し待ってね。');
+    startMaintPoll();
+  }
+}
+function startMaintPoll() {
+  if (maintPollTimer) return;
+  const poll = async () => {
+    let data = null;
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 4000);
+      const res = await fetch('/api/health', { signal: ctrl.signal, cache: 'no-store' });
+      clearTimeout(timer);
+      if (res.ok) data = await res.json().catch(() => null);
+    } catch (_) { data = null; }
+    if (!data) { showMaint('down'); return; }
+    S.serverDown = false;
+    if (versionMismatch(data)) { stopMaintPoll(); handleUpdateReady(); return; }
+    if (data.maintenance && data.maintenance.on) {
+      showMaint('maintenance', data.maintenance.message ||
+        'メンテナンス中だよ。終わったら自動で戻るから、少し待ってね。');
+      return;
+    }
+    /* 復旧（表示も切断も無ければ何もしない。一時的なSSEエラー対策） */
+    const wasDown = S.serverDown || maintKind !== null;
+    stopMaintPoll();
+    hideMaint();
+    if (!wasDown && !loadPending()) return;
+    if (S.joined) {
+      const ok = await doJoin(true);
+      if (ok) await flushPending();
+    } else {
+      loadMe();
+    }
+  };
+  maintPollTimer = setInterval(poll, 3000);
+  poll();
+}
+function stopMaintPoll() {
+  if (maintPollTimer) { clearInterval(maintPollTimer); maintPollTimer = null; }
+}
 
 /* ---------- カタログ正規化 ---------- */
 function normalizeCatalog(cat) {
@@ -544,10 +712,22 @@ function applyProfile(profile, balance, pendingDelta) {
    ================================================================ */
 const scene = new THREE.Scene();
 scene.fog = new THREE.Fog(0xBFE3F2, 70, 260);
-const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 700);
+const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 460);
 const IS_TOUCH = matchMedia('(pointer: coarse)').matches;
-const PIXEL_RATIO_CAP = IS_TOUCH ? 1.5 : 2;
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+/* 画質モード: beauty=きれい / normal=ふつう / light=軽い。
+   autoはタッチ端末normal・PC beautyから始めてFPSで自動調整する。 */
+const QUALITY_MODES = {
+  beauty: { pr: IS_TOUCH ? 1.5 : 2, shadow: 1024, lamps: 3 },
+  normal: { pr: IS_TOUCH ? 1.25 : 1.5, shadow: 1024, lamps: 3 },
+  light:  { pr: 1, shadow: 0, lamps: 2 },
+};
+let qualityMode = localStorage.getItem('cleanQuality') || 'auto';
+if (!['auto', 'beauty', 'normal', 'light'].includes(qualityMode)) qualityMode = 'auto';
+const baseMode = () => qualityMode === 'auto' ? (IS_TOUCH ? 'normal' : 'beauty') : qualityMode;
+const PIXEL_RATIO_CAP = QUALITY_MODES[baseMode()].pr;
+const renderer = new THREE.WebGLRenderer({
+  antialias: !IS_TOUCH, powerPreference: 'high-performance',
+});
 renderer.setSize(innerWidth, innerHeight);
 renderer.setPixelRatio(Math.min(devicePixelRatio, PIXEL_RATIO_CAP));
 renderer.shadowMap.enabled = true;
@@ -605,6 +785,27 @@ sun.shadow.camera.top = 46; sun.shadow.camera.bottom = -46;
 sun.shadow.camera.near = 5; sun.shadow.camera.far = 260;
 sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.03;
 scene.add(sun); scene.add(sun.target);
+/* 街灯の実ライトは3個だけ作り、最寄りの街灯位置へ移動させる。
+   以前は10個あり、夜のフラグメントシェーダーが重かった。 */
+const lampLights = [];
+for (let i = 0; i < 3; i++) {
+  const pl = new THREE.PointLight(0xFFD9A0, 0, 16, 1.8);
+  pl.position.set(0, 4.1, 0);
+  scene.add(pl); lampLights.push(pl);
+}
+let lampNight = 0;
+function updateLampLights(px, pz) {
+  const mode = QUALITY_MODES[baseMode()];
+  const sorted = lampLightSpots
+    .map((sp) => ({ sp, d: (sp.x - px) ** 2 + (sp.z - pz) ** 2 }))
+    .sort((a, b) => a.d - b.d);
+  lampLights.forEach((pl, i) => {
+    const spot = sorted[i] && sorted[i].sp;
+    pl.visible = lampNight > 0.04 && i < mode.lamps && !!spot;
+    if (spot) pl.position.set(spot.x, 4.1, spot.z);
+    pl.intensity = lampNight * 42;
+  });
+}
 const moonLight = new THREE.DirectionalLight(0x9DB8FF, 0);
 moonLight.position.set(-60, 90, -50); scene.add(moonLight);
 
@@ -630,7 +831,7 @@ function canvasTex(size, draw, rx, ry) {
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.repeat.set(rx || 1, ry || 1);
   t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  t.anisotropy = Math.min(IS_TOUCH ? 2 : 4, renderer.capabilities.getMaxAnisotropy());
   return t;
 }
 function speckle(x, s, n, colors, rMin, rMax, alpha) {
@@ -717,8 +918,24 @@ function flatCircle(r, material, x, z, y, parent) {
   return m;
 }
 const colliders = [];
-const addCollider = (x, z, r) => colliders.push({ x, z, r });
-const windowMats = [], lampMats = [], lampPools = [], lampLights = [], cloudMats = [];
+const colliderGrid = new Map(); // 8uセル -> colliders（全件走査を避ける）
+const addCollider = (x, z, r) => {
+  const c = { x, z, r };
+  colliders.push(c);
+  const key = Math.floor(x / 8) + ':' + Math.floor(z / 8);
+  if (!colliderGrid.has(key)) colliderGrid.set(key, []);
+  colliderGrid.get(key).push(c);
+};
+function nearbyColliders(x, z) {
+  const cx = Math.floor(x / 8), cz = Math.floor(z / 8);
+  const out = [];
+  for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
+    const list = colliderGrid.get((cx + i) + ':' + (cz + j));
+    if (list) out.push(...list);
+  }
+  return out;
+}
+const windowMats = [], lampMats = [], lampPools = [], lampLightSpots = [], cloudMats = [];
 function windowMat() {
   const m = mat(0xBFE3F2, { roughness: 0.25, metalness: 0.1, emissive: 0x000000 });
   windowMats.push(m);
@@ -778,7 +995,9 @@ const fountainParts = { spouts: [], waters: [] };
    街は個別Meshが約3,000個ありiPhoneで重かったため、同じ見た目の
    マテリアル同士を1つのジオメトリに結合する。見た目は変えない。
    ================================================================ */
-function batchStatic(root) {
+const poolMeshes = [];   // 街灯の光だまり（昼は描かない）
+const cellMeshes = [];   // 距離カリング対象の結合メッシュ
+function batchStatic(root, cellSize) {
   root.updateMatrixWorld(true);
   const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
   const lampSet = new Set(lampMats), winSet = new Set(windowMats), poolSet = new Set(lampPools);
@@ -793,7 +1012,12 @@ function batchStatic(root) {
   for (const o of targets) {
     const m = o.material;
     const tag = lampSet.has(m) ? 'lamp' : winSet.has(m) ? 'win' : poolSet.has(m) ? 'pool' : '';
-    const sig = [m.type, m.color ? m.color.getHex() : '', m.roughness, m.metalness,
+    /* 街全体を1つに結合すると視錐台カリングが効かないため、55uセルで分ける */
+    const cell = cellSize
+      ? Math.floor(o.matrixWorld.elements[12] / cellSize) + ':' +
+        Math.floor(o.matrixWorld.elements[14] / cellSize)
+      : '';
+    const sig = [cell, m.type, m.color ? m.color.getHex() : '', m.roughness, m.metalness,
       m.flatShading ? 1 : 0, m.transparent ? 1 : 0, m.opacity, m.blending, m.depthWrite ? 1 : 0,
       m.side, m.map ? m.map.uuid : '', m.emissive ? m.emissive.getHex() : '',
       o.castShadow ? 1 : 0, o.receiveShadow ? 1 : 0, tag].join('|');
@@ -847,6 +1071,14 @@ function batchStatic(root) {
     merged.receiveShadow = list[0].receiveShadow;
     merged.userData.merged = true;
     root.add(merged);
+    if (poolSet.has(list[0].material)) poolMeshes.push(merged);
+    if (cellSize && geo.boundingSphere) {
+      cellMeshes.push({
+        mesh: merged,
+        x: geo.boundingSphere.center.x, z: geo.boundingSphere.center.z,
+        r: geo.boundingSphere.radius,
+      });
+    }
     mergedCount++;
     for (const o of list) { o.removeFromParent(); o.geometry.dispose(); }
   }
@@ -902,10 +1134,7 @@ function lamp(x, z, withLight) {
       blending: THREE.AdditiveBlending, depthWrite: false }));
   pool.rotation.x = -Math.PI / 2; pool.position.set(x, 0.07, z);
   townGroup.add(pool); lampPools.push(pool.material);
-  if (withLight) {
-    const pl = new THREE.PointLight(0xFFD9A0, 0, 16, 1.8);
-    pl.position.set(x, 4.1, z); townGroup.add(pl); lampLights.push(pl);
-  }
+  if (withLight) lampLightSpots.push({ x, z }); /* 実ライトは最寄り3個だけ共有 */
   addCollider(x, z, 0.42);
 }
 function flowerBed(x, z, r, parent) {
@@ -1048,7 +1277,7 @@ function buildBaseTown() {
   /* 雲と星 */
   for (let i = 0; i < 14; i++) {
     const g = new THREE.Group();
-    const cm = mat(0xFFFFFF, { transparent: true, opacity: 0.88, roughness: 1, flatShading: true });
+    const cm = new THREE.MeshBasicMaterial({ color: 0xFFFFFF, transparent: true, opacity: 0.88, depthWrite: false, fog: false });
     cloudMats.push(cm);
     const puffs = 5 + ((rng() * 3) | 0);
     for (let j = 0; j < puffs; j++) {
@@ -1070,12 +1299,15 @@ function buildBaseTown() {
   starGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
   starMat = new THREE.PointsMaterial({ color: 0xFFFFFF, size: 1.6, sizeAttenuation: false,
     transparent: true, opacity: 0, fog: false });
-  scene.add(new THREE.Points(starGeo, starMat));
+  starPoints = new THREE.Points(starGeo, starMat);
+  starPoints.visible = false;
+  scene.add(starPoints);
 }
 const clouds = [];
 let starMat = null;
+let starPoints = null;
 buildBaseTown();
-batchStatic(townGroup);
+batchStatic(townGroup, 55);
 
 /* --- 区画ごとの建物 --- */
 function house(x, z, ry) {
@@ -1416,10 +1648,7 @@ function buildDistricts(districts) {
     /* 区画の色付き地面リング＋名前看板 */
     if (kind !== 'plaza') {
       const tint = new THREE.Color(d.color || '#55D6F5');
-      const disc = flatCircle((d.radius || 34) * 0.98,
-        new THREE.MeshStandardMaterial({ color: tint, transparent: true, opacity: 0.1, roughness: 1 }),
-        d.x, d.z, 0.018);
-      disc.receiveShadow = true;
+      /* 区画全体を覆う大きな透明ディスクはオーバードローが大きいので置かない */
       const ringM = new THREE.Mesh(new THREE.RingGeometry((d.radius || 34) * 0.97, (d.radius || 34), 56),
         new THREE.MeshBasicMaterial({ color: tint, transparent: true, opacity: 0.4 }));
       ringM.rotation.x = -Math.PI / 2; ringM.position.set(d.x, 0.03, d.z);
@@ -1456,7 +1685,8 @@ function buildDistricts(districts) {
     }
   }
   rng = makeRng(777);
-  batchStatic(townGroup);
+  batchStatic(townGroup, 55);
+  applyDayNight(); /* 区画側の街灯プール等の昼夜表示を合わせる */
 }
 
 /* ---------- 昼夜サイクル（日本時間連動・夜でも仕事が見える明るさ） ---------- */
@@ -1508,8 +1738,12 @@ function applyDayNight() {
   renderer.toneMappingExposure = 1.08 - night * 0.05;
   for (const m of lampMats) m.emissive.setRGB(night * 1.1, night * 0.88, night * 0.46);
   for (const m of windowMats) m.emissive.setRGB(night * 0.95, night * 0.7, night * 0.32);
-  for (const pl of lampLights) { pl.intensity = night * 42; pl.visible = night > 0.04; }
+  lampNight = night;
+  const meNow = myPlayer();
+  updateLampLights(meNow ? meNow.avatar.pos.x : 0, meNow ? meNow.avatar.pos.z : 0);
   for (const pm of lampPools) pm.opacity = night * 0.36;
+  for (const m of poolMeshes) m.visible = night > 0.03;
+  if (starPoints) starPoints.visible = night > 0.03;
   const cloudTint = new THREE.Color(0xFFFFFF)
     .lerp(new THREE.Color(0xF7B98A), warm * (1 - night) * 0.7)
     .lerp(new THREE.Color(0x3A4763), night * 0.82);
@@ -1993,7 +2227,12 @@ async function loadMe() {
     S.me = await res.json();
   } catch (_) {
     S.me = null;
+    /* デプロイ中でサーバーに届かない */
+    S.serverDown = true;
+    showMaint('down');
+    startMaintPoll();
   }
+  if (S.me) checkServerState(S.me);
   renderJoin();
 }
 function renderJoin() {
@@ -2062,7 +2301,7 @@ async function doJoin(isRejoin) {
     }
     return true;
   } catch (e) {
-    if (!isRejoin) {
+    if (!isRejoin && e.status !== 503) {
       $('joinError').textContent = e.status === 401
         ? 'ログインの有効期限が切れたかも。Discordでログインし直してね。'
         : ('入室できなかったよ: ' + e.message);
@@ -2105,6 +2344,7 @@ function applyJoin(data) {
   if (data.materials && S.profile) { S.profile.materials = data.materials; refreshHud(); }
   connectEvents();
   refreshHud();
+  if (!S.working) flushPending();
 }
 
 /* ================================================================
@@ -2121,7 +2361,9 @@ function connectEvents() {
     fn(data);
   });
   es.onopen = () => { S.esRetry = 0; };
+  on('maintenance', (d) => checkServerState(d));
   on('init', (d) => {
+    checkServerState(d);
     if (d.players) for (const p of d.players) upsertPlayer(p, true);
     if (d.jobs) syncJobs(d.jobs);
     if (d.requests) syncRequests(d.requests);
@@ -2165,6 +2407,8 @@ function connectEvents() {
   on('feed', (d) => { if (d.text) logLine(esc(d.text), 'feed'); });
   es.onerror = () => {
     if (!S.joined || S.es !== es) return;
+    /* デプロイ再起動の可能性。healthを叩いてメンテ表示に切り替える */
+    startMaintPoll();
     /* EventSource自体の自動再接続に任せつつ、長引いたら張り直す */
     S.esRetry++;
     if (S.esRetry >= 3) {
@@ -2184,16 +2428,22 @@ setInterval(async () => {
   try {
     const d = await api('/api/heartbeat', auth());
     S.heartbeatFails = 0;
+    checkServerState(d);
+    if (maintKind === 'down' && !S.updateReady) { stopMaintPoll(); hideMaint(); }
     if (d && d.serverTime) S.serverOffset = d.serverTime - Date.now();
     if (d && (d.balance != null || d.profile)) applyProfile(d.profile, d.balance, d.pendingDelta);
   } catch (e) {
     S.heartbeatFails++;
-    if (S.heartbeatFails === 1) toast('接続が不安定かも…再接続を試みてるよ', 'bad');
-    if (S.heartbeatFails >= 2) {
+    if (e.status === 503) return; // メンテ表示はcheckServerState側
+    /* サーバーに届かない = デプロイ中として表示し、復旧を待つ */
+    S.serverDown = true;
+    showMaint('down');
+    startMaintPoll();
+    if (S.heartbeatFails >= 2 && !maintPollTimer) {
       S.rejoining = true;
       const ok = await doJoin(true);
       S.rejoining = false;
-      if (!ok) S.heartbeatFails = 1; // 次のheartbeatでまた試す
+      if (!ok) S.heartbeatFails = 1;
     }
   }
 }, 5000);
@@ -2365,6 +2615,13 @@ function renderPanel() {
           <div class="sValue">${S.gaugeMax ? Math.round(S.gauge / S.gaugeMax * 100) : 0}<span class="unit"> %</span></div></div>
         ${matBoxes}
       </div>
+      <p class="panelSub" style="margin-bottom:4px"><b style="color:#55D6F5">画質</b>
+        <span style="color:#8FA3B0">（ラグいときは「軽い」がおすすめ）</span></p>
+      <div class="qualityRow">
+        ${[['auto', '自動'], ['beauty', 'きれい'], ['normal', 'ふつう'], ['light', '軽い']]
+          .map(([m, label]) => `<button class="qualityBtn ${qualityMode === m ? 'active' : ''}"
+            data-quality="${m}">${label}</button>`).join('')}
+      </div>
       <p class="panelSub" style="margin-bottom:8px"><b style="color:#55D6F5">持っている道具</b></p>
       ${ownedTools.length ? ownedTools.map((t) => `<div class="card">
           <div class="cIcon">${esc(t.icon || '🛠')}</div>
@@ -2372,6 +2629,9 @@ function renderPanel() {
           <div class="cDesc">${esc(t.desc || '')}</div></div></div>`).join('')
         : '<div class="emptyNote">まだ道具を持っていないよ。<br>仕事で素材を集めて強化しよう。</div>'}`;
   }
+  el.querySelectorAll('[data-quality]').forEach((b) => {
+    b.onclick = () => { setQualityMode(b.getAttribute('data-quality')); sfx.good(); };
+  });
   const close = el.querySelector('[data-close]');
   if (close) close.onclick = hidePanel;
 }
@@ -2467,7 +2727,7 @@ function bonusCelebration(bonus) {
    ================================================================ */
 let nearestJob = null;
 async function startWork(job) {
-  if (S.working || !job) return;
+  if (S.working || !job || S.maintenance) return;
   const me = myPlayer();
   if (me) { /* 仕事の方を向く */
     me.avatar.ry = me.avatar.targetRy =
@@ -2478,17 +2738,24 @@ async function startWork(job) {
     if (d.job) upsertJob(d.job);
     const mini = ['tap', 'timing', 'hold'].includes(d.mini) ? d.mini
       : (jobType(job).mini || 'tap');
-    beginMini(job, mini, d.durationMs || 6000);
+    const txId = uuid();
+    savePending({
+      jobId: job.id, label: jobLabel(job), txId, ticket: d.ticket || null,
+      startedAt: Date.now(), durationMs: d.durationMs || 6000,
+      exp: Date.now() + 30 * 60 * 1000,
+    });
+    beginMini(job, mini, d.durationMs || 6000, txId, d.ticket);
   } catch (e) {
     toast('仕事を始められなかったよ: ' + esc(e.message), 'bad');
     if (e.status === 404 || e.status === 409) removeJob(job.id);
   }
 }
-function beginMini(job, mini, durationMs) {
+function beginMini(job, mini, durationMs, txId, ticket) {
   const me = myPlayer();
   if (me) me.avatar.working = true;
   S.working = {
-    job, mini, durationMs: Math.max(1500, durationMs),
+    job, mini, txId: txId || uuid(), ticket: ticket || null,
+    durationMs: Math.max(1500, durationMs),
     startedAt: performance.now(), progress: 0, done: false,
     tapsNeeded: clamp(Math.round(durationMs / 330), 9, 48),
     hitsNeeded: 3, hits: 0, holding: false,
@@ -2515,7 +2782,7 @@ function endMini() {
   $('miniWrap').classList.remove('open');
   $('miniAction').classList.remove('holding');
 }
-$('miniCancel').onclick = () => { endMini(); toast('作業をやめたよ', '', 2000); };
+$('miniCancel').onclick = () => { clearPending(); endMini(); toast('作業をやめたよ', '', 2000); };
 function miniPress() {
   const w = S.working;
   if (!w || w.done) return;
@@ -2572,7 +2839,8 @@ async function completeWork(w) {
   $('miniAction').textContent = '完了！🎉';
   try {
     const d = await api('/api/job/complete',
-      Object.assign(auth(), { jobId: w.job.id, txId: uuid() }));
+      Object.assign(auth(), { jobId: w.job.id, txId: w.txId, ticket: w.ticket }));
+    clearPending();
     removeJob(w.job.id);
     /* 獲得素材: gainedMaterials等を拾い、無ければprofile差分 */
     let gained = d.gainedMaterials || d.materialsGained || d.rewardMaterials || d.gained || null;
@@ -2600,7 +2868,14 @@ async function completeWork(w) {
     logLine(`🧹 「${esc(jobLabel(w.job))}」を完了して 🪙${fmt(d.reward || 0)}コイン` +
       `${matText ? ' と ' + matText : ''} をもらったよ`, 'system');
   } catch (e) {
-    toast('完了を報告できなかったよ: ' + esc(e.message), 'bad');
+    if (e.status === 400 || e.status === 404) {
+      clearPending();
+      toast('完了を報告できなかったよ: ' + esc(e.message), 'bad');
+    } else {
+      /* メンテ中・通信失敗: 保留して復旧後に自動で再送する */
+      toast('完了を保留中だよ。復旧したら自動で送るね', 'bad', 4600);
+      startMaintPoll();
+    }
   } finally {
     endMini();
   }
@@ -2726,7 +3001,7 @@ function updateStick(e, base) {
 let moveTimer = 0, lastSent = '';
 function updateMovement(dt) {
   const me = myPlayer();
-  if (!me || !S.joined) return;
+  if (!me || !S.joined || S.maintenance) return;
   const av = me.avatar;
   let ix = 0, iz = 0;
   if (!S.working && !openPanel) {
@@ -2759,7 +3034,7 @@ function updateMovement(dt) {
     av.moving = false; av.running = false;
   }
   /* 衝突（円判定）とワールド境界 */
-  for (const c of colliders) {
+  for (const c of nearbyColliders(av.pos.x, av.pos.z)) {
     const dx = av.pos.x - c.x, dz = av.pos.z - c.z;
     const d2 = dx * dx + dz * dz, min = c.r + 0.55;
     if (d2 < min * min && d2 > 0.0001) {
@@ -2820,34 +3095,46 @@ function updateCamera(dt) {
    ミニマップ・近くの仕事
    ================================================================ */
 const minimap = $('minimap').getContext('2d');
+let minimapStatic = null, minimapStaticKey = '';
 function drawMinimap() {
-  const size = 296, c = size / 2, scale = (c - 10) / WORLD_RADIUS;
+  const size = 192, c = size / 2, scale = (c - 7) / WORLD_RADIUS;
   const ctx = minimap;
-  ctx.clearRect(0, 0, size, size);
-  ctx.save();
-  ctx.beginPath(); ctx.arc(c, c, c - 4, 0, 7); ctx.clip();
-  ctx.fillStyle = 'rgba(38,64,44,0.92)'; ctx.fillRect(0, 0, size, size);
   const districts = S.catalog.districts.length ? S.catalog.districts : DEFAULT_DISTRICTS;
-  for (const d of districts) {
-    ctx.beginPath();
-    ctx.arc(c + d.x * scale, c + d.z * scale, (d.radius || 34) * scale, 0, 7);
-    ctx.fillStyle = (d.color || '#55D6F5') + '55'; ctx.fill();
-    ctx.strokeStyle = (d.color || '#55D6F5') + 'AA'; ctx.lineWidth = 2; ctx.stroke();
-    ctx.fillStyle = '#FFFFFF'; ctx.font = 'bold 19px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(d.name || '', c + d.x * scale, c + d.z * scale - (d.radius || 34) * scale + 22);
+  const key = districts.map((d) => d.id + d.x + ',' + d.z).join('|');
+  if (!minimapStatic || key !== minimapStaticKey) {
+    minimapStaticKey = key;
+    minimapStatic = document.createElement('canvas');
+    minimapStatic.width = minimapStatic.height = size;
+    const g = minimapStatic.getContext('2d');
+    g.save();
+    g.beginPath(); g.arc(c, c, c - 3, 0, 7); g.clip();
+    g.fillStyle = 'rgba(38,64,44,0.92)'; g.fillRect(0, 0, size, size);
+    for (const d of districts) {
+      g.beginPath();
+      g.arc(c + d.x * scale, c + d.z * scale, (d.radius || 34) * scale, 0, 7);
+      g.fillStyle = (d.color || '#55D6F5') + '55'; g.fill();
+      g.strokeStyle = (d.color || '#55D6F5') + 'AA'; g.lineWidth = 1.5; g.stroke();
+      g.fillStyle = '#FFFFFF'; g.font = 'bold 13px sans-serif';
+      g.textAlign = 'center';
+      g.fillText(d.name || '', c + d.x * scale, c + d.z * scale - (d.radius || 34) * scale + 15);
+    }
+    g.strokeStyle = 'rgba(255,255,255,0.35)'; g.lineWidth = 5;
+    g.beginPath(); g.moveTo(c, 4); g.lineTo(c, size - 4); g.stroke();
+    g.beginPath(); g.moveTo(4, c); g.lineTo(size - 4, c); g.stroke();
+    g.beginPath(); g.arc(c, c, 17 * scale, 0, 7);
+    g.fillStyle = 'rgba(255,244,214,0.75)'; g.fill();
+    g.restore();
   }
-  ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 7;
-  ctx.beginPath(); ctx.moveTo(c, 6); ctx.lineTo(c, size - 6); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(6, c); ctx.lineTo(size - 6, c); ctx.stroke();
-  ctx.beginPath(); ctx.arc(c, c, 17 * scale, 0, 7);
-  ctx.fillStyle = 'rgba(255,244,214,0.75)'; ctx.fill();
+  ctx.clearRect(0, 0, size, size);
+  ctx.drawImage(minimapStatic, 0, 0);
+  ctx.save();
+  ctx.beginPath(); ctx.arc(c, c, c - 3, 0, 7); ctx.clip();
   /* 仕事の位置は表示しない（歩いて探す） */
   /* 他プレイヤー */
   for (const [id, entry] of S.players) {
     if (id === String(S.myId)) continue;
     ctx.beginPath();
-    ctx.arc(c + entry.avatar.pos.x * scale, c + entry.avatar.pos.z * scale, 6, 0, 7);
+    ctx.arc(c + entry.avatar.pos.x * scale, c + entry.avatar.pos.z * scale, 4, 0, 7);
     ctx.fillStyle = entry.data.color || '#FFFFFF'; ctx.fill();
     ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 2; ctx.stroke();
   }
@@ -2857,7 +3144,7 @@ function drawMinimap() {
     const x = c + me.avatar.pos.x * scale, y = c + me.avatar.pos.z * scale;
     ctx.save(); ctx.translate(x, y); ctx.rotate(-me.avatar.ry + Math.PI);
     ctx.beginPath();
-    ctx.moveTo(0, -13); ctx.lineTo(9, 10); ctx.lineTo(0, 5); ctx.lineTo(-9, 10);
+    ctx.moveTo(0, -9); ctx.lineTo(6, 7); ctx.lineTo(0, 3.5); ctx.lineTo(-6, 7);
     ctx.closePath();
     ctx.fillStyle = '#FFFFFF'; ctx.fill();
     ctx.strokeStyle = '#0E9BC4'; ctx.lineWidth = 3; ctx.stroke();
@@ -2870,6 +3157,7 @@ function updateNearby(dt) {
   nearbyTimer += dt;
   const me = myPlayer();
   if (!me) return;
+  if (nearbyTimer < 0.1 && !S.working) return;
   /* 近くの仕事だけ判定して作業ボタンを出す（方向や距離の案内はしない） */
   let best = null, bestDist = 1e9;
   for (const { data: job } of S.jobs.values()) {
@@ -2895,10 +3183,10 @@ function updateNearby(dt) {
     btn.classList.remove('show');
   }
   }
-  if (nearbyTimer < 0.12) return;
+  if (nearbyTimer < 0.2) return;
   nearbyTimer = 0;
   drawMinimap();
-  reqRenderTimer += 0.12;
+  reqRenderTimer += 0.2;
   if (openPanel === 'requests' && reqRenderTimer >= 1) { reqRenderTimer = 0; renderPanel(); }
 }
 
@@ -2907,14 +3195,30 @@ function updateNearby(dt) {
    ================================================================ */
 const clock = new THREE.Clock();
 /* 自動画質調整: 重ければ段階的に解像度→影を落とし、余裕があれば戻す */
-const quality = { tier: 0, frames: 0, time: 0, goodWindows: 0, start: performance.now() };
+const quality = { tier: 0, frames: 0, windowStart: 0, goodWindows: 0, start: performance.now() };
 function applyQuality(tier) {
   quality.tier = tier;
-  const pr = tier === 0 ? PIXEL_RATIO_CAP : tier === 1 ? Math.min(PIXEL_RATIO_CAP, 1.25) : 1;
+  const mode = QUALITY_MODES[baseMode()];
+  const pr = tier === 0 ? mode.pr : tier === 1 ? Math.min(mode.pr, 1.1) : 1;
   renderer.setPixelRatio(Math.min(devicePixelRatio, pr));
   renderer.setSize(innerWidth, innerHeight);
-  sun.castShadow = tier < 2;
+  const shadowSize = tier >= 2 ? 0 : (tier === 1 ? Math.min(mode.shadow, 512) : mode.shadow);
+  sun.castShadow = shadowSize > 0;
+  if (shadowSize > 0 && sun.shadow.mapSize.x !== shadowSize) {
+    sun.shadow.mapSize.set(shadowSize, shadowSize);
+    if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+  }
   renderer.shadowMap.needsUpdate = true;
+}
+function setQualityMode(mode) {
+  qualityMode = mode;
+  localStorage.setItem('cleanQuality', mode);
+  quality.tier = 0; quality.goodWindows = 0;
+  quality.start = performance.now(); quality.frames = 0; quality.windowStart = 0;
+  applyQuality(0);
+  const me = myPlayer();
+  updateLampLights(me ? me.avatar.pos.x : 0, me ? me.avatar.pos.z : 0);
+  if (openPanel === 'profile') renderPanel();
 }
 let lastShadowRefresh = 0;
 function animate() {
@@ -2922,19 +3226,23 @@ function animate() {
   const dt = Math.min(clock.getDelta(), 0.05);
   const now = performance.now();
   /* 動くものの影は0.5秒ごとに更新 */
-  if (now - lastShadowRefresh > 500) {
+  if (now - lastShadowRefresh > 800) {
     lastShadowRefresh = now;
     if (sun.castShadow) renderer.shadowMap.needsUpdate = true;
   }
-  /* FPS計測（開始4秒後から2.5秒窓） */
-  if (now - quality.start > 4000) {
-    quality.frames++; quality.time += dt;
-    if (quality.time >= 2.5) {
-      const fps = quality.frames / quality.time;
-      quality.frames = 0; quality.time = 0;
-      if (fps < 42 && quality.tier < 2) { applyQuality(quality.tier + 1); quality.goodWindows = 0; }
-      else if (fps > 57 && quality.tier > 0) {
-        if (++quality.goodWindows >= 3) { applyQuality(quality.tier - 1); quality.goodWindows = 0; }
+  /* FPS計測（開始1.5秒後から1.2秒窓・実時間で測る。
+     以前は開始4秒＋2.5秒窓で、効くまで6.5秒以上かかっていた） */
+  if (qualityMode === 'auto' && now - quality.start > 1500) {
+    if (!quality.windowStart) quality.windowStart = now;
+    quality.frames++;
+    const elapsed = (now - quality.windowStart) / 1000;
+    if (elapsed >= 1.2) {
+      const fps = quality.frames / elapsed;
+      quality.frames = 0; quality.windowStart = now;
+      if (fps < 34 && quality.tier < 2) { applyQuality(2); quality.goodWindows = 0; }
+      else if (fps < 50 && quality.tier < 2) { applyQuality(quality.tier + 1); quality.goodWindows = 0; }
+      else if (fps > 58 && quality.tier > 0) {
+        if (++quality.goodWindows >= 4) { applyQuality(quality.tier - 1); quality.goodWindows = 0; }
       } else quality.goodWindows = 0;
     }
   }
@@ -2942,9 +3250,22 @@ function animate() {
   updateCamera(dt);
   for (const [id, entry] of S.players)
     entry.avatar.update(dt, now, id === String(S.myId));
-  /* 仕事の対象物は静かに置いてあるだけ（期限切れだけ消す） */
-  for (const { data: job, prop } of S.jobs.values())
-    prop.group.visible = !(job.expiresAt && job.expiresAt < serverNow());
+  /* 距離カリングは0.3秒ごと: 遠いセル・仕事プロップは描かない */
+  if (now - (animate._cullAt || 0) > 300) {
+    animate._cullAt = now;
+    const meC = myPlayer();
+    const px = meC ? meC.avatar.pos.x : 0, pz = meC ? meC.avatar.pos.z : 0;
+    for (const cell of cellMeshes) {
+      const d = Math.hypot(cell.x - px, cell.z - pz) - cell.r;
+      cell.mesh.visible = d < 140;
+    }
+    for (const { data: job, prop } of S.jobs.values()) {
+      const expired = job.expiresAt && job.expiresAt < serverNow();
+      const far = Math.hypot(job.x - px, job.z - pz) > 85;
+      prop.group.visible = !expired && !far;
+    }
+    updateLampLights(px, pz);
+  }
   /* ミニ操作の進行 */
   const w = S.working;
   if (w && !w.done) {
@@ -2977,6 +3298,7 @@ function animate() {
   if (S.joined) updateNearby(dt);
   renderer.render(scene, camera);
 }
+applyQuality(0);
 animate();
 refreshHud();
 loadMe();

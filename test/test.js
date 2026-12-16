@@ -20,7 +20,8 @@ function cleanEnv(extra) {
     'TURSO_AUTH_TOKEN', 'SESSION_SECRET', 'AUTH_RELAY_URL', 'COIN_SYNC_SECRET',
     'CLEAN_WALLET_STORE', 'CLEAN_GAUGE_START', 'CLEAN_START_MATERIALS',
     'CLEAN_DURATION_SCALE', 'CLEAN_SPEED_MULT', 'CLEAN_REQUEST_INTERVAL_MS',
-    'CLEAN_REQUEST_RANK', 'CLEAN_TICK_MS']) delete env[k];
+    'CLEAN_REQUEST_RANK', 'CLEAN_TICK_MS', 'CLEAN_MAINTENANCE',
+    'CLEAN_MAINTENANCE_MESSAGE', 'CLEAN_ADMIN_KEY', 'CLEAN_APP_VERSION']) delete env[k];
   return { ...env, ...extra };
 }
 async function startServer(port, env) {
@@ -404,6 +405,98 @@ async function main() {
     check('logout ok', logout.status === 200 && logout.data.ok === true);
   } finally {
     configured.proc.kill();
+  }
+
+  // ============ メンテナンス・バージョン・作業チケット ============
+  console.log('[maintenance server]');
+  const maint = await startServer(PORT + 2, cleanEnv({
+    CLEAN_WALLET_STORE: 'memory',
+    CLEAN_ADMIN_KEY: 'maint-test-key',
+    CLEAN_DURATION_SCALE: '0.15',
+    CLEAN_SPEED_MULT: '30',
+    CLEAN_TICK_MS: '300',
+  }));
+  try {
+    const base = maint.base;
+    const health = await call(base, '/api/health');
+    check('health に version と maintenance(off)',
+      typeof health.data.version === 'string' && health.data.version.length > 0
+      && health.data.maintenance && health.data.maintenance.on === false,
+      JSON.stringify(health.data));
+    const indexRes = await fetch(base + '/');
+    const indexHtml = await indexRes.text();
+    check('index にバージョン注入・プレースホルダなし・メンテ画面あり',
+      indexHtml.includes("const CLIENT_VERSION = '" + health.data.version + "'")
+      && !indexHtml.includes('__CLEAN_APP_VERSION__')
+      && indexHtml.includes('maintWrap') && indexHtml.includes('メンテナンス中です'));
+    check('index に画質モードと自動画質の高速化',
+      indexHtml.includes('QUALITY_MODES') && indexHtml.includes('cleanQuality')
+      && indexHtml.includes('fps < 50'));
+    const noKey = await call(base, '/api/admin/maintenance', { body: { on: true } });
+    check('管理キーなしのメンテ切替は401', noKey.status === 401, JSON.stringify(noKey.data));
+
+    const join = await call(base, '/api/join', { body: { name: 'メンテ太郎' } });
+    const P = join.data;
+    check('join に version/maintenance', join.status === 200
+      && P.version === health.data.version && P.maintenance.on === false);
+    const job = P.jobs.find((j) => !j.isRequest && j.rank === 1);
+    await moveTo(base, P, job.x, job.z);
+    const started = await call(base, '/api/job/start', {
+      body: { id: P.id, token: P.token, jobId: job.id },
+    });
+    check('job/start で署名チケット発行',
+      started.status === 200 && typeof started.data.ticket === 'string'
+      && started.data.ticket.includes('.'), JSON.stringify(started.data).slice(0, 200));
+    await sleep(Math.ceil(started.data.durationMs * 0.9) + 30);
+
+    const adminHeaders = { 'x-admin-key': 'maint-test-key' };
+    const on = await call(base, '/api/admin/maintenance', {
+      headers: adminHeaders, body: { on: true, message: 'テスト中' },
+    });
+    check('メンテON切替', on.status === 200 && on.data.maintenance.on === true
+      && on.data.maintenance.message === 'テスト中', JSON.stringify(on.data));
+    const joinBlocked = await call(base, '/api/join', { body: { name: '新規さん' } });
+    check('メンテ中は入室503＋maintenance情報',
+      joinBlocked.status === 503 && joinBlocked.data.maintenance.on === true
+      && joinBlocked.data.version === health.data.version, JSON.stringify(joinBlocked.data));
+    const completeBlocked = await call(base, '/api/job/complete', {
+      body: { id: P.id, token: P.token, jobId: job.id, txId: 'maint-tx-1', ticket: started.data.ticket },
+    });
+    check('メンテ中は完了送信503（保留して再送できる）',
+      completeBlocked.status === 503 && completeBlocked.data.maintenance.on === true);
+    const hb = await call(base, '/api/heartbeat', { body: { id: P.id, token: P.token } });
+    check('メンテ中も heartbeat は200で状態を返す',
+      hb.status === 200 && hb.data.maintenance.on === true && hb.data.version === health.data.version);
+    const healthOn = await call(base, '/api/health');
+    check('health はメンテ中も200で on を返す',
+      healthOn.status === 200 && healthOn.data.maintenance.on === true);
+
+    const off = await call(base, '/api/admin/maintenance', {
+      headers: adminHeaders, body: { on: false },
+    });
+    check('メンテOFF切替', off.status === 200 && off.data.maintenance.on === false);
+
+    // 再入室（デプロイ再起動でロックが消えた想定）→チケットで完了を確定
+    const rejoin = await call(base, '/api/join', { body: { name: 'メンテ太郎' } });
+    const P2 = rejoin.data;
+    const done = await call(base, '/api/job/complete', {
+      body: { id: P2.id, token: P2.token, jobId: job.id, txId: 'maint-tx-1', ticket: started.data.ticket },
+    });
+    check('再入室後もチケット＋同じtxIdで完了が確定する',
+      done.status === 200 && done.data.reward === job.reward && done.data.balance === job.reward,
+      JSON.stringify(done.data));
+    const doneDup = await call(base, '/api/job/complete', {
+      body: { id: P2.id, token: P2.token, jobId: job.id, txId: 'maint-tx-1', ticket: started.data.ticket },
+    });
+    check('完了の再送は冪等（二重入金なし）',
+      doneDup.status === 200 && doneDup.data.duplicate === true
+      && doneDup.data.balance === job.reward, JSON.stringify(doneDup.data));
+    const badTicket = await call(base, '/api/job/complete', {
+      body: { id: P2.id, token: P2.token, jobId: job.id, txId: 'maint-tx-2', ticket: 'aaa.bbb' },
+    });
+    check('偽チケットは409', badTicket.status === 409, JSON.stringify(badTicket.data));
+  } finally {
+    maint.proc.kill();
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

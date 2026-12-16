@@ -20,6 +20,17 @@ const REQUEST_MAX = 3;
 const GAUGE_MAX = 100;
 const GAUGE_BONUS_COINS = 200;
 const COLORS = ['#55D6F5', '#FF8FAB', '#FFD166', '#8CE99A', '#B197FC', '#FFA94D', '#F1F3F5', '#63E6BE'];
+// デプロイのたびに上げる。開いている古いページは heartbeat / health の
+// version と比べて「アップデートしました。再読み込みしてください」を出す。
+const APP_VERSION = process.env.CLEAN_APP_VERSION || '2026.12.16-2';
+// メンテナンス状態。環境変数で初期ON、管理APIで実行中にON/OFFできる。
+const maintenance = {
+  on: /^(1|true|on)$/i.test((process.env.CLEAN_MAINTENANCE || '').trim()),
+  message: sanitizeText(process.env.CLEAN_MAINTENANCE_MESSAGE || '', 120),
+};
+function maintenanceView() {
+  return { on: maintenance.on, message: maintenance.message || '' };
+}
 
 // テスト・開発用の調整環境変数（本番では通常未設定）
 function envNum(name, def) {
@@ -692,6 +703,39 @@ function jobDurationMs(jobType, profile) {
   return Math.max(300, Math.round(ms));
 }
 
+// 作業チケット: 作業開始時に署名付きで発行し、完了送信がデプロイ再起動や
+// メンテナンスで失敗しても、再入室後に同じtxIdで再送して確定できる。
+// 秘密は既存の環境変数から派生させる（値は出さない）。
+function ticketSecret() {
+  const base = process.env.SESSION_SECRET || process.env.DISCORD_CLIENT_SECRET
+    || process.env.COIN_SYNC_SECRET || '';
+  if (base) return crypto.createHash('sha256').update('clean-work-ticket:' + base).digest('hex');
+  if (!ticketSecret._boot) ticketSecret._boot = crypto.randomBytes(32).toString('hex');
+  return ticketSecret._boot;
+}
+function signWorkTicket(payload) {
+  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', ticketSecret()).update(body).digest('base64url');
+  return body + '.' + sig;
+}
+function verifyWorkTicket(token) {
+  if (!token || typeof token !== 'string' || token.length > 2000) return null;
+  const dot = token.lastIndexOf('.');
+  if (dot <= 0) return null;
+  const body = token.slice(0, dot);
+  const expect = crypto.createHmac('sha256', ticketSecret()).update(body).digest('base64url');
+  const a = Buffer.from(token.slice(dot + 1)); const b = Buffer.from(expect);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const d = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+    if (!d || d.v !== 1 || !JOB_TYPE_MAP.has(d.type)) return null;
+    if (!Number.isFinite(d.reward) || d.reward < 0 || d.reward > 100000) return null;
+    if (!Number.isFinite(d.exp) || d.exp <= Date.now()) return null;
+    if (!Number.isFinite(d.startedAt) || !Number.isFinite(d.durationMs)) return null;
+    return d;
+  } catch (_) { return null; }
+}
+
 function removePlayer(id, reason) {
   const p = players.get(id);
   if (!p) return;
@@ -760,7 +804,10 @@ const server = http.createServer(async (req, res) => {
   const pathname = url.pathname;
   try {
     if (req.method === 'GET' && pathname === '/api/health') {
-      return sendJson(res, 200, { ok: true, players: players.size });
+      return sendJson(res, 200, {
+        ok: true, players: players.size,
+        version: APP_VERSION, maintenance: maintenanceView(),
+      });
     }
 
     // ---- ログイン状態・プロフィール ----
@@ -771,12 +818,14 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, {
           ok: true, configured: cfg.configured, user: null,
           profile: null, balance: 0, pendingDelta: 0, synced: false,
+          version: APP_VERSION, maintenance: maintenanceView(),
         });
       }
       const profile = await loadProfile(user.id, user.id);
       const view = await balanceView({ discordId: user.id, accountKey: user.id, name: user.name });
       return sendJson(res, 200, {
         ok: true, configured: true, user, profile, ...view,
+        version: APP_VERSION, maintenance: maintenanceView(),
       });
     }
     if (req.method === 'GET' && pathname === '/auth/discord') {
@@ -889,6 +938,34 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true });
     }
 
+    // ---- 管理: メンテナンスON/OFF（既存の管理キー方式を流用） ----
+    if (pathname === '/api/admin/maintenance') {
+      const adminKey = (process.env.CLEAN_ADMIN_KEY || '').trim();
+      let authed = false;
+      if (adminKey) {
+        const given = Buffer.from(String(req.headers['x-admin-key'] || ''));
+        const expect = Buffer.from(adminKey);
+        authed = given.length === expect.length && crypto.timingSafeEqual(given, expect);
+      }
+      if (!authed && coinSyncAuth(req) === 'ok') authed = true;
+      if (!authed) {
+        const unconfigured = !adminKey && coinSyncAuth(req) === 'unconfigured';
+        return sendJson(res, unconfigured ? 503 : 401,
+          { ok: false, error: unconfigured ? '管理キーは未設定です' : 'unauthorized' });
+      }
+      if (req.method === 'GET') {
+        return sendJson(res, 200, { ok: true, version: APP_VERSION, maintenance: maintenanceView() });
+      }
+      if (req.method === 'POST') {
+        const body = await readBody(req);
+        maintenance.on = !!body.on;
+        if (typeof body.message === 'string') maintenance.message = sanitizeText(body.message, 120);
+        broadcast('maintenance', { maintenance: maintenanceView(), version: APP_VERSION });
+        return sendJson(res, 200, { ok: true, version: APP_VERSION, maintenance: maintenanceView() });
+      }
+      return sendJson(res, 405, { ok: false, error: 'method not allowed' });
+    }
+
     // ---- Botコイン同期 ----
     if (pathname.startsWith('/api/coin-sync')) {
       const auth = coinSyncAuth(req);
@@ -935,6 +1012,7 @@ const server = http.createServer(async (req, res) => {
       res.write(`event: init\ndata: ${JSON.stringify({
         players: [...players.values()].map(publicPlayer),
         jobs: jobList(), gauge, requests: requestList(), serverTime: Date.now(),
+        version: APP_VERSION, maintenance: maintenanceView(),
       })}\n\n`);
       const client = { res, playerId: id };
       clients.add(client);
@@ -947,6 +1025,12 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
 
       if (pathname === '/api/join') {
+        if (maintenance.on) {
+          return sendJson(res, 503, {
+            ok: false, maintenance: maintenanceView(), version: APP_VERSION,
+            error: 'メンテナンス中です。しばらく待ってね',
+          });
+        }
         const cfg = authConfig();
         const session = cfg.configured ? sessionUser(req) : null;
         if (cfg.configured && !session) {
@@ -988,11 +1072,18 @@ const server = http.createServer(async (req, res) => {
           players: [...players.values()].map(publicPlayer),
           jobs: jobList(), gauge, requests: requestList(),
           profile, ...view, catalog: CATALOG, serverTime: Date.now(),
+          version: APP_VERSION, maintenance: maintenanceView(),
         });
       }
 
       const p = authPlayer(body);
       if (!p) return sendJson(res, 401, { ok: false, error: 'unauthorized' });
+      if (maintenance.on && pathname !== '/api/heartbeat' && pathname !== '/api/leave') {
+        return sendJson(res, 503, {
+          ok: false, maintenance: maintenanceView(), version: APP_VERSION,
+          error: 'メンテナンス中です。しばらく待ってね',
+        });
+      }
 
       if (pathname === '/api/move') {
         const now = Date.now();
@@ -1028,7 +1119,10 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { ok: true });
       }
       if (pathname === '/api/heartbeat') {
-        return sendJson(res, 200, { ok: true, playerIds: [...players.keys()] });
+        return sendJson(res, 200, {
+          ok: true, playerIds: [...players.keys()], serverTime: Date.now(),
+          version: APP_VERSION, maintenance: maintenanceView(),
+        });
       }
       if (pathname === '/api/leave') {
         removePlayer(p.id, 'leave');
@@ -1080,8 +1174,15 @@ const server = http.createServer(async (req, res) => {
         p.workStartedAt = Date.now();
         p.workDurationMs = jobDurationMs(t, p.profile);
         broadcast('job', { action: 'claim', job: publicJob(job), by: p.id });
+        const ticket = signWorkTicket({
+          v: 1, jobId: job.id, type: job.type, reward: job.reward, bonus: job.bonus || 0,
+          isRequest: !!job.isRequest, district: job.district,
+          accountKey: p.accountKey, discordId: p.discordId,
+          startedAt: p.workStartedAt, durationMs: p.workDurationMs,
+          exp: Date.now() + 30 * 60 * 1000,
+        });
         return sendJson(res, 200, {
-          ok: true, job: publicJob(job), durationMs: p.workDurationMs, mini: t.mini,
+          ok: true, job: publicJob(job), durationMs: p.workDurationMs, mini: t.mini, ticket,
         });
       }
 
@@ -1092,17 +1193,40 @@ const server = http.createServer(async (req, res) => {
           const replay = await txReplay(txId, p.accountKey, p.discordId, 'job', fingerprint);
           if (replay && replay.dup) return { status: 200, data: replay.dup };
           if (replay) return { status: 409, data: { ok: false, error: 'その取引IDはもう使われているよ。もう一度試してね' } };
-          const job = jobs.get(body.jobId);
-          if (!job || p.currentJobId !== job.id || job.claimedBy !== p.id) {
-            return { status: 409, data: { ok: false, error: '作業中の仕事じゃないよ' } };
+          let job = jobs.get(body.jobId);
+          const claimed = job && p.currentJobId === job.id && job.claimedBy === p.id;
+          let ticket = null;
+          if (!claimed) {
+            // デプロイ再起動・再入室でロックが消えた場合の救済:
+            // 作業開始時に発行した署名チケットがあれば完了を受け付ける。
+            ticket = verifyWorkTicket(body.ticket);
+            if (!ticket || ticket.jobId !== String(body.jobId || '')
+                || ticket.accountKey !== p.accountKey
+                || (ticket.discordId || null) !== (p.discordId || null)) {
+              return { status: 409, data: { ok: false, error: '作業中の仕事じゃないよ' } };
+            }
+            if (Date.now() - ticket.startedAt < ticket.durationMs * 0.8) {
+              return { status: 400, data: { ok: false, error: 'まだ作業が終わってないよ' } };
+            }
+            if (!job) {
+              job = {
+                id: ticket.jobId, type: ticket.type, district: ticket.district,
+                x: p.x, z: p.z, reward: ticket.reward, bonus: ticket.bonus || 0,
+                rank: JOB_TYPE_MAP.get(ticket.type).rank,
+                expiresAt: ticket.exp, claimedBy: p.id,
+                isRequest: !!ticket.isRequest, acceptedBy: p.id,
+              };
+            }
           }
           const t = JOB_TYPE_MAP.get(job.type);
-          const elapsed = Date.now() - p.workStartedAt;
-          if (elapsed < p.workDurationMs * 0.8) {
-            return { status: 400, data: { ok: false, error: 'まだ作業が終わってないよ' } };
-          }
-          if (Math.hypot(p.x - job.x, p.z - job.z) > 10) {
-            return { status: 400, data: { ok: false, error: '仕事の場所から離れすぎだよ' } };
+          if (claimed) {
+            const elapsed = Date.now() - p.workStartedAt;
+            if (elapsed < p.workDurationMs * 0.8) {
+              return { status: 400, data: { ok: false, error: 'まだ作業が終わってないよ' } };
+            }
+            if (Math.hypot(p.x - job.x, p.z - job.z) > 10) {
+              return { status: 400, data: { ok: false, error: '仕事の場所から離れすぎだよ' } };
+            }
           }
           const reward = job.reward + (job.bonus || 0);
           const materials = materialDrop(t, job.isRequest);
@@ -1134,7 +1258,7 @@ const server = http.createServer(async (req, res) => {
           p.profile = newProfile;
           p.currentJobId = null;
           const wasRequest = job.isRequest;
-          removeJob(job, 'done', p.id);
+          if (jobs.has(job.id)) removeJob(job, 'done', p.id);
           gauge = gaugeFull ? 0 : gaugeAfter;
           broadcast('gauge', gaugeFull ? { value: 0, bonus: GAUGE_BONUS_COINS } : { value: gauge });
           if (gaugeFull) {
@@ -1262,11 +1386,16 @@ const server = http.createServer(async (req, res) => {
           res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
           return res.end('not found');
         }
+        const isIndex = rel === 'index.html';
+        const out = isIndex
+          ? Buffer.from(data.toString('utf8').split('__CLEAN_APP_VERSION__').join(APP_VERSION))
+          : data;
         res.writeHead(200, {
           'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
           'Cache-Control': 'no-cache',
+          'Content-Length': out.length,
         });
-        return res.end(data);
+        return res.end(out);
       });
     }
     res.writeHead(405);
@@ -1281,4 +1410,4 @@ const server = http.createServer(async (req, res) => {
 if (require.main === module) {
   server.listen(PORT, () => console.log(`yorimichi-clean listening on http://localhost:${PORT}`));
 }
-module.exports = { server, players, jobs, CATALOG };
+module.exports = { server, players, jobs, CATALOG, APP_VERSION, maintenance };
