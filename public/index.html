@@ -545,11 +545,15 @@ function applyProfile(profile, balance, pendingDelta) {
 const scene = new THREE.Scene();
 scene.fog = new THREE.Fog(0xBFE3F2, 70, 260);
 const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 700);
+const IS_TOUCH = matchMedia('(pointer: coarse)').matches;
+const PIXEL_RATIO_CAP = IS_TOUCH ? 1.5 : 2;
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setSize(innerWidth, innerHeight);
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setPixelRatio(Math.min(devicePixelRatio, PIXEL_RATIO_CAP));
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+renderer.shadowMap.autoUpdate = false; /* 影は必要なときだけ再描画（下のanimate参照） */
+renderer.shadowMap.needsUpdate = true;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.08;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -595,9 +599,9 @@ const hemi = new THREE.HemisphereLight(0xCFE8FF, 0x7A8A66, 0.8);
 scene.add(hemi);
 const sun = new THREE.DirectionalLight(0xFFF2DC, 2.6);
 sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
-sun.shadow.camera.left = -58; sun.shadow.camera.right = 58;
-sun.shadow.camera.top = 58; sun.shadow.camera.bottom = -58;
+sun.shadow.mapSize.set(1024, 1024);
+sun.shadow.camera.left = -46; sun.shadow.camera.right = 46;
+sun.shadow.camera.top = 46; sun.shadow.camera.bottom = -46;
 sun.shadow.camera.near = 5; sun.shadow.camera.far = 260;
 sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.03;
 scene.add(sun); scene.add(sun.target);
@@ -703,9 +707,9 @@ function mesh(geo, material, x, y, z, parent) {
 const box = (w, h, d, material, x, y, z, parent) =>
   mesh(new THREE.BoxGeometry(w, h, d), material, x, y, z, parent);
 const cyl = (rt, rb, h, material, x, y, z, parent, seg) =>
-  mesh(new THREE.CylinderGeometry(rt, rb, h, seg || 14), material, x, y, z, parent);
+  mesh(new THREE.CylinderGeometry(rt, rb, h, seg || 10), material, x, y, z, parent);
 const sph = (r, material, x, y, z, parent) =>
-  mesh(new THREE.SphereGeometry(r, 16, 12), material, x, y, z, parent);
+  mesh(new THREE.SphereGeometry(r, 12, 9), material, x, y, z, parent);
 function flatCircle(r, material, x, z, y, parent) {
   const m = new THREE.Mesh(new THREE.CircleGeometry(r, 40), material);
   m.rotation.x = -Math.PI / 2; m.position.set(x, y == null ? 0.03 : y, z);
@@ -769,6 +773,87 @@ const townGroup = new THREE.Group(); scene.add(townGroup);
 let districtsBuilt = false;
 const fountainParts = { spouts: [], waters: [] };
 
+/* ================================================================
+   静的メッシュの結合（ドローコール削減）
+   街は個別Meshが約3,000個ありiPhoneで重かったため、同じ見た目の
+   マテリアル同士を1つのジオメトリに結合する。見た目は変えない。
+   ================================================================ */
+function batchStatic(root) {
+  root.updateMatrixWorld(true);
+  const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const lampSet = new Set(lampMats), winSet = new Set(windowMats), poolSet = new Set(lampPools);
+  const dynamic = new Set([...fountainParts.spouts, ...fountainParts.waters]);
+  const groups = new Map();
+  const targets = [];
+  root.traverse((o) => {
+    if (!o.isMesh || o.userData.merged || dynamic.has(o)) return;
+    if (Array.isArray(o.material)) return;
+    targets.push(o);
+  });
+  for (const o of targets) {
+    const m = o.material;
+    const tag = lampSet.has(m) ? 'lamp' : winSet.has(m) ? 'win' : poolSet.has(m) ? 'pool' : '';
+    const sig = [m.type, m.color ? m.color.getHex() : '', m.roughness, m.metalness,
+      m.flatShading ? 1 : 0, m.transparent ? 1 : 0, m.opacity, m.blending, m.depthWrite ? 1 : 0,
+      m.side, m.map ? m.map.uuid : '', m.emissive ? m.emissive.getHex() : '',
+      o.castShadow ? 1 : 0, o.receiveShadow ? 1 : 0, tag].join('|');
+    if (!groups.has(sig)) groups.set(sig, []);
+    groups.get(sig).push(o);
+  }
+  let mergedCount = 0;
+  for (const list of groups.values()) {
+    if (list.length < 2) continue;
+    let vTotal = 0, iTotal = 0;
+    for (const o of list) {
+      const g = o.geometry;
+      vTotal += g.attributes.position.count;
+      iTotal += g.index ? g.index.count : g.attributes.position.count;
+    }
+    const pos = new Float32Array(vTotal * 3);
+    const nor = new Float32Array(vTotal * 3);
+    const uv = new Float32Array(vTotal * 2);
+    const idx = new (vTotal > 65535 ? Uint32Array : Uint16Array)(iTotal);
+    let vOff = 0, iOff = 0;
+    const mat4 = new THREE.Matrix4(), nMat = new THREE.Matrix3(), v = new THREE.Vector3();
+    for (const o of list) {
+      const g = o.geometry;
+      mat4.multiplyMatrices(invRoot, o.matrixWorld);
+      nMat.getNormalMatrix(mat4);
+      const pa = g.attributes.position, na = g.attributes.normal, ua = g.attributes.uv;
+      for (let i = 0; i < pa.count; i++) {
+        v.fromBufferAttribute(pa, i).applyMatrix4(mat4);
+        pos.set([v.x, v.y, v.z], (vOff + i) * 3);
+        v.fromBufferAttribute(na, i).applyMatrix3(nMat).normalize();
+        nor.set([v.x, v.y, v.z], (vOff + i) * 3);
+        if (ua) uv.set([ua.getX(i), ua.getY(i)], (vOff + i) * 2);
+      }
+      if (g.index) {
+        for (let i = 0; i < g.index.count; i++) idx[iOff + i] = g.index.getX(i) + vOff;
+        iOff += g.index.count;
+      } else {
+        for (let i = 0; i < pa.count; i++) idx[iOff + i] = i + vOff;
+        iOff += pa.count;
+      }
+      vOff += pa.count;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    geo.setIndex(new THREE.BufferAttribute(idx, 1));
+    geo.computeBoundingSphere();
+    const merged = new THREE.Mesh(geo, list[0].material);
+    merged.castShadow = list[0].castShadow;
+    merged.receiveShadow = list[0].receiveShadow;
+    merged.userData.merged = true;
+    root.add(merged);
+    mergedCount++;
+    for (const o of list) { o.removeFromParent(); o.geometry.dispose(); }
+  }
+  return mergedCount;
+}
+
+
 function tree(x, z, scale, parent) {
   const g = new THREE.Group(); g.position.set(x, 0, z);
   g.rotation.y = rng() * Math.PI * 2;
@@ -831,9 +916,9 @@ function flowerBed(x, z, r, parent) {
   const n = Math.round(r * 16);
   for (let i = 0; i < n; i++) {
     const a = rng() * Math.PI * 2, d = Math.sqrt(rng()) * (r - 0.25);
-    sph(rr(0.09, 0.15), mat(pick(cols), { roughness: 0.7 }),
+    mesh(new THREE.IcosahedronGeometry(rr(0.09, 0.15), 0), mat(pick(cols), { roughness: 0.7 }),
       Math.cos(a) * d, 0.48 + rng() * 0.12, Math.sin(a) * d, g).castShadow = false;
-    sph(0.13, mat(0x5C9A52, { flatShading: true }),
+    mesh(new THREE.IcosahedronGeometry(0.13, 0), mat(0x5C9A52, { flatShading: true }),
       Math.cos(a) * d, 0.4, Math.sin(a) * d, g).castShadow = false;
   }
   addCollider(x, z, r + 0.15);
@@ -947,9 +1032,10 @@ function buildBaseTown() {
     const a = i / 72 * Math.PI * 2;
     if (Math.abs(Math.sin(a)) < 0.045 || Math.abs(Math.cos(a)) < 0.045) continue; // 道路の出口
     const x = Math.cos(a) * (WORLD_RADIUS + 1.5), z = Math.sin(a) * (WORLD_RADIUS + 1.5);
-    const bush = sph(rr(1.5, 2.3), mat(pick([0x4E8A4A, 0x5C9A52, 0x3F7D46]), { flatShading: true, roughness: 1 }),
+    const bush = mesh(new THREE.IcosahedronGeometry(rr(1.5, 2.3), 1),
+      mat(pick([0x4E8A4A, 0x5C9A52, 0x3F7D46]), { flatShading: true, roughness: 1 }),
       x, rr(0.9, 1.4), z);
-    bush.scale.y = 0.78;
+    bush.scale.y = 0.78; bush.castShadow = false;
   }
   for (let i = 0; i < 16; i++) {
     const a = i / 16 * Math.PI * 2 + rr(-0.1, 0.1);
@@ -972,6 +1058,7 @@ function buildBaseTown() {
     }
     g.position.set(rr(-240, 240), rr(58, 86), rr(-240, 240));
     g.scale.setScalar(rr(1.3, 2.6));
+    batchStatic(g);
     scene.add(g); clouds.push(g);
   }
   const pts = [];
@@ -988,6 +1075,7 @@ function buildBaseTown() {
 const clouds = [];
 let starMat = null;
 buildBaseTown();
+batchStatic(townGroup);
 
 /* --- 区画ごとの建物 --- */
 function house(x, z, ry) {
@@ -1368,6 +1456,7 @@ function buildDistricts(districts) {
     }
   }
   rng = makeRng(777);
+  batchStatic(townGroup);
 }
 
 /* ---------- 昼夜サイクル（日本時間連動・夜でも仕事が見える明るさ） ---------- */
@@ -1419,7 +1508,7 @@ function applyDayNight() {
   renderer.toneMappingExposure = 1.08 - night * 0.05;
   for (const m of lampMats) m.emissive.setRGB(night * 1.1, night * 0.88, night * 0.46);
   for (const m of windowMats) m.emissive.setRGB(night * 0.95, night * 0.7, night * 0.32);
-  for (const pl of lampLights) pl.intensity = night * 42;
+  for (const pl of lampLights) { pl.intensity = night * 42; pl.visible = night > 0.04; }
   for (const pm of lampPools) pm.opacity = night * 0.36;
   const cloudTint = new THREE.Color(0xFFFFFF)
     .lerp(new THREE.Color(0xF7B98A), warm * (1 - night) * 0.7)
@@ -1787,6 +1876,7 @@ function makeJobProp(job) {
       break;
     }
   }
+  batchStatic(g);
   scene.add(g);
   return { group: g };
 }
@@ -2702,6 +2792,7 @@ function updateMovement(dt) {
     }
   }
 }
+const shadowAnchor = { x: 1e9, z: 1e9 };
 function updateCamera(dt) {
   const me = myPlayer();
   const target = me ? me.avatar.pos : new THREE.Vector3(0, 0, 0);
@@ -2714,9 +2805,15 @@ function updateCamera(dt) {
   const k = S.joined ? 1 - Math.exp(-dt * 7) : 1;
   camera.position.lerp(new THREE.Vector3(cx, cy, cz), k);
   camera.lookAt(target.x, 2.1, target.z);
-  /* 太陽の影はプレイヤー周辺だけ */
-  sun.position.set(target.x + sunDir.x * 120, sunDir.y * 120 + 20, target.z + sunDir.z * 120);
-  sun.target.position.copy(target);
+  /* 太陽の影はプレイヤー周辺だけ。2uグリッドにスナップして
+     影マップの再描画を必要なときだけにする */
+  const ax = Math.round(target.x / 2) * 2, az = Math.round(target.z / 2) * 2;
+  if (ax !== shadowAnchor.x || az !== shadowAnchor.z) {
+    shadowAnchor.x = ax; shadowAnchor.z = az;
+    sun.position.set(ax + sunDir.x * 120, sunDir.y * 120 + 20, az + sunDir.z * 120);
+    sun.target.position.set(ax, 0, az);
+    renderer.shadowMap.needsUpdate = true;
+  }
 }
 
 /* ================================================================
@@ -2782,6 +2879,11 @@ function updateNearby(dt) {
   }
   nearestJob = (best && best.d <= 3.6 && !S.working) ? best.job : null;
   const btn = $('workBtn');
+  const btnKey = nearestJob
+    ? String(nearestJob.id) + ':' + (nearestJob.expiresAt ? Math.ceil((nearestJob.expiresAt - serverNow()) / 10000) : '')
+    : '';
+  if (btnKey !== updateNearby._btnKey) {
+  updateNearby._btnKey = btnKey;
   if (nearestJob) {
     btn.querySelector('.wIcon').textContent = jobIcon(nearestJob);
     btn.querySelector('.wName').textContent = jobLabel(nearestJob);
@@ -2791,6 +2893,7 @@ function updateNearby(dt) {
     btn.classList.add('show');
   } else {
     btn.classList.remove('show');
+  }
   }
   if (nearbyTimer < 0.12) return;
   nearbyTimer = 0;
@@ -2803,10 +2906,38 @@ function updateNearby(dt) {
    メインループ
    ================================================================ */
 const clock = new THREE.Clock();
+/* 自動画質調整: 重ければ段階的に解像度→影を落とし、余裕があれば戻す */
+const quality = { tier: 0, frames: 0, time: 0, goodWindows: 0, start: performance.now() };
+function applyQuality(tier) {
+  quality.tier = tier;
+  const pr = tier === 0 ? PIXEL_RATIO_CAP : tier === 1 ? Math.min(PIXEL_RATIO_CAP, 1.25) : 1;
+  renderer.setPixelRatio(Math.min(devicePixelRatio, pr));
+  renderer.setSize(innerWidth, innerHeight);
+  sun.castShadow = tier < 2;
+  renderer.shadowMap.needsUpdate = true;
+}
+let lastShadowRefresh = 0;
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
   const now = performance.now();
+  /* 動くものの影は0.5秒ごとに更新 */
+  if (now - lastShadowRefresh > 500) {
+    lastShadowRefresh = now;
+    if (sun.castShadow) renderer.shadowMap.needsUpdate = true;
+  }
+  /* FPS計測（開始4秒後から2.5秒窓） */
+  if (now - quality.start > 4000) {
+    quality.frames++; quality.time += dt;
+    if (quality.time >= 2.5) {
+      const fps = quality.frames / quality.time;
+      quality.frames = 0; quality.time = 0;
+      if (fps < 42 && quality.tier < 2) { applyQuality(quality.tier + 1); quality.goodWindows = 0; }
+      else if (fps > 57 && quality.tier > 0) {
+        if (++quality.goodWindows >= 3) { applyQuality(quality.tier - 1); quality.goodWindows = 0; }
+      } else quality.goodWindows = 0;
+    }
+  }
   updateMovement(dt);
   updateCamera(dt);
   for (const [id, entry] of S.players)
