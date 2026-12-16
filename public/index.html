@@ -88,9 +88,6 @@
   .sideBtn .badge { position: absolute; top: -5px; right: -5px; min-width: 19px; height: 19px; padding: 0 5px;
     border-radius: 99px; background: #FFD166; color: #4A3200; font-size: 11px; font-weight: 800;
     display: flex; align-items: center; justify-content: center; }
-  #guideChip { pointer-events: none; display: flex; align-items: center; gap: 5px;
-    padding: 3px 9px; font-size: 11.5px; }
-  #guideArrow { display: inline-block; font-size: 13px; color: #FFD166; transition: transform .12s linear; }
   #clockChip { font-size: 11px; padding: 2px 8px; color: #B9CBD6; }
 
   /* チャット */
@@ -280,7 +277,6 @@
 
   <div id="topRight">
     <canvas id="minimap" width="296" height="296"></canvas>
-    <div class="chip" id="guideChip"><span id="guideArrow">⬆</span><span id="guideText">仕事を探し中…</span></div>
     <div id="sideBtns">
       <button class="sideBtn" id="reqBtn" title="依頼掲示板">📋<span class="badge hidden" id="reqBadge">0</span></button>
       <button class="sideBtn" id="shopBtn" title="道具ショップ">🛠</button>
@@ -418,7 +414,7 @@ const S = {
   profile: null, balance: 0, pendingDelta: 0,
   catalog: { jobTypes: {}, tools: [], districts: [], cosmetics: [] },
   players: new Map(),  // id -> {data, avatar}
-  jobs: new Map(),     // id -> {data, marker}
+  jobs: new Map(),     // id -> {data, prop}
   requests: new Map(), // id -> data
   gauge: 0, gaugeMax: 100,
   working: null,       // ミニ操作中
@@ -1600,35 +1596,199 @@ class Avatar {
 }
 
 /* ================================================================
-   仕事マーカー
+   仕事の対象物（マーカーなし。街の中の実物として置く。
+   光らせない・浮かせない・矢印や点で案内しない。歩いて見つける）
    ================================================================ */
-const JOB_COLORS = ['#55D6F5', '#FF8FAB', '#FFD166', '#8CE99A', '#B197FC', '#FFA94D', '#63E6BE', '#F783AC'];
-function jobColor(job) {
-  if (job.isRequest) return '#FFD166';
-  const t = jobType(job);
-  if (t.color) return t.color;
-  return JOB_COLORS[hashStr(job.type || '') % JOB_COLORS.length];
-}
-function makeJobMarker(job) {
-  const color = new THREE.Color(jobColor(job));
+function makeJobProp(job) {
   const g = new THREE.Group();
   g.position.set(job.x, 0, job.z);
-  const ring = new THREE.Mesh(new THREE.RingGeometry(1.15, 1.5, 36),
-    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9,
-      side: THREE.DoubleSide, depthWrite: false }));
-  ring.rotation.x = -Math.PI / 2; ring.position.y = 0.09; g.add(ring);
-  const disc = new THREE.Mesh(new THREE.CircleGeometry(1.15, 36),
-    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.22, depthWrite: false }));
-  disc.rotation.x = -Math.PI / 2; disc.position.y = 0.08; g.add(disc);
-  const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.95, 9, 18, 1, true),
-    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.16,
-      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
-  beam.position.y = 4.5; g.add(beam);
-  const icon = textSprite(jobIcon(job), { fontSize: 76, pad: 18, scale: 0.016,
-    bg: 'rgba(17,21,28,0.55)' });
-  icon.position.y = 2.6; g.add(icon);
+  g.rotation.y = (hashStr(String(job.id)) % 628) / 100;
+  const wood = mat(0x9A7448, { roughness: 0.95 });
+  const woodDark = mat(0x74552F, { roughness: 0.95 });
+  const metal = mat(0x7E8894, { roughness: 0.55, metalness: 0.45 });
+  const darkMetal = mat(0x454C55, { roughness: 0.6, metalness: 0.4 });
+  const dirtyGlass = mat(0x9DB4AC, { roughness: 0.35, metalness: 0.05 });
+  const puddle = mat(0x4A6572, { roughness: 0.25 });
+  const leaf = mat(0x4E7D3A, { roughness: 0.95, flatShading: true });
+  const snowMat = mat(0xEDF2F5, { roughness: 0.9 });
+  const wallMat = mat(0xB9AFA2, { roughness: 0.95 });
+  const tilt = (m, rz, rx) => { m.rotation.z = rz || 0; if (rx) m.rotation.x = rx; return m; };
+  switch (job.type) {
+    case 'trash': { /* ゴミ袋と散らかった空き缶・箱 */
+      const bag = mat(0x3A4149, { roughness: 0.7 });
+      for (const [x, z, r] of [[-0.45, 0.1, 0.52], [0.4, -0.25, 0.44], [0.05, 0.55, 0.38]]) {
+        const b = sph(r, bag, x, r * 0.78, z, g); b.scale.y = 0.85;
+        cyl(0.09, 0.16, 0.22, bag, x, r * 1.55, z, g, 8);
+      }
+      cyl(0.09, 0.09, 0.26, metal, 0.95, 0.1, 0.45, g, 10).rotation.z = Math.PI / 2;
+      tilt(box(0.55, 0.4, 0.45, mat(0xB08D5F, { roughness: 0.95 }), -1.0, 0.2, 0.6, g), 0.18);
+      box(0.4, 0.06, 0.3, mat(0xD8D2C4), 0.75, 0.05, -0.7, g).rotation.y = 0.7;
+      break;
+    }
+    case 'weed': { /* 伸び放題の草むら */
+      flatCircle(1.15, mat(0x5C4A33, { roughness: 1 }), 0, 0, 0.04, g);
+      for (let i = 0; i < 16; i++) {
+        const a = i * 2.4, r = 0.25 + (i % 5) * 0.19;
+        const h = 0.55 + (i % 4) * 0.18;
+        const blade = mesh(new THREE.ConeGeometry(0.13, h, 6), leaf,
+          Math.cos(a) * r, h / 2, Math.sin(a) * r, g);
+        blade.rotation.z = Math.sin(a * 3) * 0.28;
+      }
+      break;
+    }
+    case 'bike': { /* 倒れかけの自転車 */
+      const frame = mat(0x8C4A4A, { roughness: 0.5, metalness: 0.3 });
+      for (const x of [-0.72, 0.72]) {
+        const wheel = mesh(new THREE.TorusGeometry(0.42, 0.045, 8, 24), darkMetal, x, 0.44, 0, g);
+        wheel.rotation.y = 0;
+        cyl(0.03, 0.03, 0.8, metal, x, 0.44, 0, g, 6).rotation.x = Math.PI / 2;
+      }
+      const bar = cyl(0.035, 0.035, 1.25, frame, 0, 0.78, 0, g, 8); bar.rotation.z = Math.PI / 2 - 0.12;
+      const post = cyl(0.035, 0.035, 0.75, frame, -0.45, 0.72, 0, g, 8); post.rotation.z = 0.35;
+      const fork = cyl(0.035, 0.035, 0.85, frame, 0.62, 0.7, 0, g, 8); fork.rotation.z = -0.3;
+      box(0.42, 0.09, 0.26, mat(0x33302B), -0.58, 1.08, 0, g); /* サドル */
+      cyl(0.03, 0.03, 0.55, metal, 0.82, 1.12, 0, g, 8).rotation.x = Math.PI / 2; /* ハンドル */
+      g.rotation.z = 0.1; /* 少し傾いて止まっている */
+      break;
+    }
+    case 'fence': { /* 壊れたフェンス */
+      for (let i = -2; i <= 2; i++) {
+        const h = i === 1 ? 0.55 : 1.05;
+        const plank = box(0.24, h, 0.07, i % 2 ? wood : woodDark, i * 0.42, h / 2, 0, g);
+        if (i === 0) tilt(plank, 0.22);
+      }
+      box(2.2, 0.14, 0.06, woodDark, 0, 0.78, -0.07, g);
+      tilt(box(0.24, 1.0, 0.07, wood, 0.75, 0.16, 0.55, g), 0, Math.PI / 2 - 0.15); /* 倒れた板 */
+      break;
+    }
+    case 'window': case 'highwindow': { /* 汚れた窓（高所は脚立付き） */
+      const high = job.type === 'highwindow';
+      const baseY = high ? 1.5 : 0.15;
+      if (high) {
+        for (const x of [-0.55, 0.55]) {
+          const leg = box(0.09, 1.9, 0.09, metal, x, 0.95, 0.35, g); leg.rotation.x = 0.22;
+          const leg2 = box(0.09, 1.9, 0.09, metal, x, 0.95, -0.35, g); leg2.rotation.x = -0.22;
+        }
+        for (let i = 0; i < 4; i++) box(1.1, 0.06, 0.3, metal, 0, 0.35 + i * 0.42, 0.28 - i * 0.09, g);
+      }
+      box(1.7, 1.9, 0.12, mat(0xE4DED2, { roughness: 0.8 }), 0, baseY + 0.95, 0, g);
+      box(1.44, 1.64, 0.06, dirtyGlass, 0, baseY + 0.95, 0.06, g);
+      box(0.07, 1.64, 0.08, mat(0xE4DED2), 0, baseY + 0.95, 0.07, g);
+      box(1.44, 0.07, 0.08, mat(0xE4DED2), 0, baseY + 0.95, 0.07, g);
+      box(0.5, 0.7, 0.02, mat(0x7E8F86, { roughness: 0.6 }), -0.35, baseY + 0.6, 0.1, g); /* 汚れ */
+      box(0.35, 0.45, 0.02, mat(0x8A9A90, { roughness: 0.6 }), 0.4, baseY + 1.25, 0.1, g);
+      break;
+    }
+    case 'drain': { /* 詰まった側溝と水たまり */
+      box(2.0, 0.12, 0.85, mat(0x8B8F94, { roughness: 0.9 }), 0, 0.06, 0, g);
+      for (let i = -3; i <= 3; i++) box(0.12, 0.05, 0.65, darkMetal, i * 0.26, 0.13, 0, g);
+      flatCircle(0.85, puddle, 0.5, 0.75, 0.045, g);
+      sph(0.22, leaf, -0.6, 0.14, 0.1, g).scale.y = 0.5; /* 落ち葉の山 */
+      sph(0.17, mat(0x8A6D3B, { roughness: 1 }), 0.15, 0.12, -0.12, g).scale.y = 0.5;
+      break;
+    }
+    case 'bench': { /* 座面が外れたベンチ */
+      for (const x of [-0.8, 0.8]) box(0.12, 0.5, 0.55, darkMetal, x, 0.25, 0, g);
+      box(1.95, 0.09, 0.24, wood, 0, 0.52, -0.16, g);
+      tilt(box(1.95, 0.09, 0.24, woodDark, 0.05, 0.42, 0.18, g), 0.06, 0.35); /* 外れて傾いた座面 */
+      box(1.95, 0.2, 0.08, wood, 0, 0.95, -0.3, g);
+      box(1.95, 0.16, 0.08, woodDark, 0, 0.72, -0.3, g);
+      for (const x of [-0.8, 0.8]) box(0.1, 0.65, 0.08, darkMetal, x, 0.8, -0.3, g);
+      break;
+    }
+    case 'sign': { /* 傾いた看板 */
+      const post = cyl(0.06, 0.07, 2.1, darkMetal, 0, 1.05, 0, g, 10); post.rotation.z = 0.13;
+      const board = box(1.5, 0.62, 0.08, mat(0xD9C9A3, { roughness: 0.85 }), 0.14, 1.95, 0, g);
+      board.rotation.z = -0.17;
+      box(1.24, 0.14, 0.03, mat(0x6B5B3E), 0.14, 2.02, 0.06, g).rotation.z = -0.17;
+      box(0.8, 0.11, 0.03, mat(0x8A7A55), 0.1, 1.8, 0.06, g).rotation.z = -0.17;
+      break;
+    }
+    case 'graffiti': { /* 落書きされた低い壁 */
+      box(2.4, 1.35, 0.28, wallMat, 0, 0.68, 0, g);
+      box(2.55, 0.14, 0.4, mat(0x9C9284), 0, 1.42, 0, g);
+      const paints = [0xC4536B, 0x4A7FB5, 0xD9A441, 0x5E9C6B, 0x7A5FA8];
+      paints.forEach((c, i) => {
+        const blob = sph(0.24 + (i % 3) * 0.07, mat(c, { roughness: 0.85 }),
+          -0.85 + i * 0.42, 0.55 + (i % 2) * 0.4, 0.15, g);
+        blob.scale.set(1.25, 0.8, 0.18);
+      });
+      cyl(0.09, 0.09, 0.24, metal, 0.95, 0.12, 0.45, g, 10); /* スプレー缶 */
+      break;
+    }
+    case 'fountain': { /* 汚れた小さな噴水 */
+      cyl(1.05, 1.15, 0.55, mat(0xA8A29A, { roughness: 0.9 }), 0, 0.28, 0, g, 20);
+      cyl(0.92, 0.92, 0.08, mat(0x5E7263, { roughness: 0.35 }), 0, 0.52, 0, g, 20); /* 濁った水 */
+      cyl(0.16, 0.24, 0.85, mat(0xA8A29A), 0, 0.85, 0, g, 12);
+      cyl(0.45, 0.3, 0.18, mat(0xA8A29A), 0, 1.32, 0, g, 16);
+      sph(0.2, leaf, 0.55, 0.56, 0.3, g).scale.y = 0.35; /* 落ち葉 */
+      break;
+    }
+    case 'snow': { /* 雪の山 */
+      for (const [x, z, r] of [[0, 0, 0.95], [-0.8, 0.35, 0.6], [0.75, 0.3, 0.65], [0.2, -0.65, 0.55]]) {
+        const m = sph(r, snowMat, x, r * 0.42, z, g); m.scale.y = 0.55;
+      }
+      const shovel = cyl(0.035, 0.035, 1.15, wood, 1.05, 0.55, -0.4, g, 8); shovel.rotation.z = 0.5;
+      box(0.34, 0.42, 0.05, mat(0xB5544A, { roughness: 0.7 }), 1.32, 0.18, -0.4, g).rotation.z = 0.5;
+      break;
+    }
+    case 'lamp': { /* 切れた街灯 */
+      cyl(0.07, 0.1, 3.1, darkMetal, 0, 1.55, 0, g, 10);
+      const arm = cyl(0.045, 0.045, 0.85, darkMetal, 0.38, 3.08, 0, g, 8); arm.rotation.z = Math.PI / 2;
+      cyl(0.2, 0.3, 0.24, darkMetal, 0.78, 2.98, 0, g, 12);
+      sph(0.17, mat(0x6E6A5E, { roughness: 0.4 }), 0.78, 2.82, 0, g); /* 切れた電球（光らない） */
+      box(0.34, 0.5, 0.16, darkMetal, 0, 0.85, 0.12, g); /* 点検口 */
+      break;
+    }
+    case 'busstop': { /* 壊れたバス停 */
+      cyl(0.06, 0.06, 2.5, metal, -0.9, 1.25, 0, g, 10);
+      const sign = cyl(0.34, 0.34, 0.06, mat(0x4A7FB5, { roughness: 0.6 }), -0.9, 2.45, 0, g, 20);
+      sign.rotation.x = Math.PI / 2; sign.rotation.z = 0.2;
+      box(1.9, 0.08, 0.75, mat(0x7E8894, { roughness: 0.7 }), 0.25, 2.25, 0, g).rotation.z = -0.07; /* 屋根 */
+      for (const x of [-0.55, 1.05]) cyl(0.05, 0.05, 2.25, metal, x, 1.12, -0.3, g, 8);
+      box(1.7, 0.09, 0.42, wood, 0.25, 0.5, 0, g);
+      tilt(box(0.85, 0.09, 0.42, woodDark, 0.95, 0.3, 0.35, g), 0.12, 0.3); /* 外れた座面 */
+      break;
+    }
+    case 'wallwash': { /* 汚れた外壁 */
+      box(2.5, 2.3, 0.3, mat(0xCFC4B2, { roughness: 0.95 }), 0, 1.15, 0, g);
+      for (let i = 0; i < 5; i++)
+        box(0.3, 1.5 - (i % 3) * 0.3, 0.03, mat(0x8F8672, { roughness: 1 }),
+          -0.9 + i * 0.45, 0.95, 0.17, g);
+      box(2.5, 0.35, 0.03, mat(0x7C7460, { roughness: 1 }), 0, 0.2, 0.17, g);
+      cyl(0.26, 0.2, 0.42, mat(0x4A7FB5, { roughness: 0.7 }), 1.0, 0.21, 0.55, g, 14); /* バケツ */
+      break;
+    }
+    case 'pipe': { /* 水漏れする水道管 */
+      const pipeMat = mat(0x9AA6B2, { roughness: 0.45, metalness: 0.55 });
+      const main = cyl(0.17, 0.17, 2.0, pipeMat, 0, 0.55, 0, g, 14); main.rotation.z = Math.PI / 2;
+      for (const x of [-0.85, 0.85]) box(0.22, 0.55, 0.4, mat(0x8B8F94), x, 0.27, 0, g);
+      cyl(0.21, 0.21, 0.24, darkMetal, 0.1, 0.55, 0, g, 14).rotation.z = Math.PI / 2; /* 継ぎ手 */
+      cyl(0.05, 0.05, 0.4, pipeMat, -0.45, 0.85, 0, g, 8);
+      const valve = mesh(new THREE.TorusGeometry(0.2, 0.04, 8, 20),
+        mat(0xB5544A, { roughness: 0.6 }), -0.45, 1.08, 0, g);
+      valve.rotation.x = Math.PI / 2;
+      flatCircle(0.8, puddle, 0.25, 0.55, 0.045, g); /* 水たまり */
+      break;
+    }
+    case 'elevator': { /* 点検中のエレベーター */
+      box(2.1, 2.7, 0.5, mat(0x9AA6B2, { roughness: 0.5, metalness: 0.4 }), 0, 1.35, -0.2, g);
+      box(0.78, 2.15, 0.1, mat(0xB9C2CC, { roughness: 0.4, metalness: 0.5 }), -0.48, 1.1, 0.08, g);
+      box(0.78, 2.15, 0.1, mat(0xB9C2CC, { roughness: 0.4, metalness: 0.5 }), 0.55, 1.1, 0.08, g);
+      box(0.24, 2.15, 0.06, mat(0x23272E), 0.04, 1.1, 0.06, g); /* 少し開いた隙間 */
+      box(0.5, 0.18, 0.06, mat(0x3A4149), 0, 2.42, 0.08, g); /* 表示パネル（消灯） */
+      box(0.16, 0.42, 0.08, darkMetal, 1.22, 1.25, 0.05, g); /* ボタン盤 */
+      tilt(box(0.7, 0.5, 0.05, mat(0xD9C441, { roughness: 0.8 }), -1.15, 0.42, 0.5, g), 0.15); /* 立て看板 */
+      break;
+    }
+    default: { /* その他: 木箱と壊れた板 */
+      tilt(box(0.85, 0.7, 0.85, wood, 0, 0.35, 0, g), 0.07);
+      tilt(box(1.1, 0.09, 0.3, woodDark, 0.3, 0.62, 0.3, g), -0.2, 0.25);
+      break;
+    }
+  }
   scene.add(g);
-  return { group: g, ring, disc, beam, icon, baseY: 2.6, phase: Math.random() * 6.28 };
+  return { group: g };
 }
 function syncJobs(list) {
   const seen = new Set();
@@ -1646,15 +1806,15 @@ function upsertJob(job) {
   const existing = S.jobs.get(id);
   if (existing) {
     existing.data = Object.assign({}, existing.data, job);
-    existing.marker.group.position.set(existing.data.x, 0, existing.data.z);
+    existing.prop.group.position.set(existing.data.x, 0, existing.data.z);
   } else {
-    S.jobs.set(id, { data: job, marker: makeJobMarker(job) });
+    S.jobs.set(id, { data: job, prop: makeJobProp(job) });
   }
 }
 function removeJob(id) {
   const entry = S.jobs.get(String(id));
   if (!entry) return;
-  scene.remove(entry.marker.group);
+  scene.remove(entry.prop.group);
   S.jobs.delete(String(id));
 }
 function jobAvailable(job) {
@@ -1805,8 +1965,8 @@ async function doJoin(isRejoin) {
       localStorage.setItem('cleanColor', selectedColor);
       $('joinScreen').style.display = 'none';
       $('hud').style.display = 'block';
-      logLine('🧹 光るマーカーの仕事に近づいて作業しよう', 'system', 6000);
-      toast('街に入ったよ！仕事のマーカーを目指そう 🧹', 'good');
+      logLine('🧹 街を歩いて困りごとを探そう。近づくと作業できるよ', 'system', 6000);
+      toast('街に入ったよ！歩いて困りごとを探そう 🧹', 'good');
     } else {
       toast('再接続したよ', 'good');
     }
@@ -2011,7 +2171,7 @@ function renderPanel() {
     el.innerHTML = `
       <div class="panelHead"><h2>📋 依頼<span class="accent">掲示板</span></h2>
         <button class="closeBtn" data-close>✕</button></div>
-      <p class="panelSub">街の人からのお願い。受注すると仕事マーカーが<b>金色</b>になって、ボーナスももらえるよ。</p>
+      <p class="panelSub">街の人からのお願い。場所の手がかりは区画だけ。受注したら、その区画を歩いて探してね。ボーナスももらえるよ。</p>
       ${cards || '<div class="emptyNote">いまは依頼がないみたい。<br>しばらくすると新しい依頼が貼られるよ。</div>'}`;
     el.querySelectorAll('[data-accept]').forEach((b) => {
       b.onclick = () => acceptRequest(b.getAttribute('data-accept'), b);
@@ -2132,7 +2292,9 @@ async function acceptRequest(requestId, btn) {
     if (d.job) upsertJob(d.job);
     if (d.request) S.requests.set(String(d.request.id), d.request);
     if (d.requests) syncRequests(d.requests);
-    toast('📋 依頼を受注したよ！金色のマーカーを目指そう', 'good');
+    const reqDistrict = (d.job && d.job.district) || (d.request && d.request.district);
+    toast('📋 依頼を受注したよ！' +
+      (reqDistrict ? esc(districtName(reqDistrict)) + 'あたりを探してね' : '街を歩いて探してね'), 'good');
     sfx.good();
     hidePanel();
   } catch (e) {
@@ -2558,7 +2720,7 @@ function updateCamera(dt) {
 }
 
 /* ================================================================
-   ミニマップ・ガイド・近くの仕事
+   ミニマップ・近くの仕事
    ================================================================ */
 const minimap = $('minimap').getContext('2d');
 function drawMinimap() {
@@ -2583,14 +2745,7 @@ function drawMinimap() {
   ctx.beginPath(); ctx.moveTo(6, c); ctx.lineTo(size - 6, c); ctx.stroke();
   ctx.beginPath(); ctx.arc(c, c, 17 * scale, 0, 7);
   ctx.fillStyle = 'rgba(255,244,214,0.75)'; ctx.fill();
-  /* 仕事 */
-  for (const { data: job } of S.jobs.values()) {
-    if (!jobAvailable(job)) continue;
-    ctx.beginPath();
-    ctx.arc(c + job.x * scale, c + job.z * scale, job.isRequest ? 8 : 6, 0, 7);
-    ctx.fillStyle = jobColor(job); ctx.fill();
-    ctx.strokeStyle = '#11151C'; ctx.lineWidth = 2; ctx.stroke();
-  }
+  /* 仕事の位置は表示しない（歩いて探す） */
   /* 他プレイヤー */
   for (const [id, entry] of S.players) {
     if (id === String(S.myId)) continue;
@@ -2613,19 +2768,17 @@ function drawMinimap() {
   }
   ctx.restore();
 }
-let guideTimer = 0, reqRenderTimer = 0;
-function updateGuide(dt) {
-  guideTimer += dt;
+let nearbyTimer = 0, reqRenderTimer = 0;
+function updateNearby(dt) {
+  nearbyTimer += dt;
   const me = myPlayer();
   if (!me) return;
+  /* 近くの仕事だけ判定して作業ボタンを出す（方向や距離の案内はしない） */
   let best = null, bestDist = 1e9;
   for (const { data: job } of S.jobs.values()) {
     if (!jobAvailable(job)) continue;
     const d = Math.hypot(job.x - me.avatar.pos.x, job.z - me.avatar.pos.z);
-    /* 依頼・受注中を優先 */
-    const score = d - (job.isRequest ? 14 : 0) -
-      (String(job.claimedBy || '') === String(S.myId) ? 30 : 0);
-    if (score < bestDist) { bestDist = score; best = { job, d }; }
+    if (d < bestDist) { bestDist = d; best = { job, d }; }
   }
   nearestJob = (best && best.d <= 3.6 && !S.working) ? best.job : null;
   const btn = $('workBtn');
@@ -2639,22 +2792,8 @@ function updateGuide(dt) {
   } else {
     btn.classList.remove('show');
   }
-  if (guideTimer < 0.12) return;
-  guideTimer = 0;
-  if (best) {
-    const dx = best.job.x - me.avatar.pos.x, dz = best.job.z - me.avatar.pos.z;
-    const bearing = Math.atan2(dx, dz);
-    const camBearing = Math.atan2(-Math.sin(cam.yaw), -Math.cos(cam.yaw));
-    let rel = camBearing - bearing;
-    $('guideArrow').style.transform = `rotate(${rel * 180 / Math.PI}deg)`;
-    $('guideArrow').style.color = jobColor(best.job);
-    $('guideText').textContent =
-      `${jobIcon(best.job)} ${jobLabel(best.job)} ${Math.round(best.d)}m` +
-      (best.job.isRequest ? ' ★依頼' : '');
-  } else {
-    $('guideText').textContent = '仕事は全部きれい！✨';
-    $('guideArrow').style.transform = 'rotate(0deg)';
-  }
+  if (nearbyTimer < 0.12) return;
+  nearbyTimer = 0;
   drawMinimap();
   reqRenderTimer += 0.12;
   if (openPanel === 'requests' && reqRenderTimer >= 1) { reqRenderTimer = 0; renderPanel(); }
@@ -2672,20 +2811,9 @@ function animate() {
   updateCamera(dt);
   for (const [id, entry] of S.players)
     entry.avatar.update(dt, now, id === String(S.myId));
-  /* 仕事マーカーのアニメーション */
-  for (const { data: job, marker } of S.jobs.values()) {
-    const t = now / 1000 + marker.phase;
-    const available = jobAvailable(job);
-    const mine = String(job.claimedBy || '') === String(S.myId);
-    marker.group.visible = !(job.expiresAt && job.expiresAt < serverNow());
-    const pulse = 1 + Math.sin(t * (mine ? 6 : 3.2)) * 0.13;
-    marker.ring.scale.setScalar(pulse);
-    marker.ring.material.opacity = available ? 0.95 : 0.3;
-    marker.disc.material.opacity = available ? 0.22 + Math.sin(t * 3.2) * 0.07 : 0.06;
-    marker.beam.material.opacity = available ? (mine ? 0.3 : 0.16) : 0.05;
-    marker.icon.position.y = marker.baseY + Math.sin(t * 2.4) * 0.28;
-    marker.icon.material.opacity = available ? 1 : 0.45;
-  }
+  /* 仕事の対象物は静かに置いてあるだけ（期限切れだけ消す） */
+  for (const { data: job, prop } of S.jobs.values())
+    prop.group.visible = !(job.expiresAt && job.expiresAt < serverNow());
   /* ミニ操作の進行 */
   const w = S.working;
   if (w && !w.done) {
@@ -2715,7 +2843,7 @@ function animate() {
     c.position.x += dt * 0.9;
     if (c.position.x > 280) c.position.x = -280;
   }
-  if (S.joined) updateGuide(dt);
+  if (S.joined) updateNearby(dt);
   renderer.render(scene, camera);
 }
 animate();
