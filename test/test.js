@@ -71,9 +71,14 @@ const aim = (number, mult) => {
   const a = aimFor(number, mult);
   return [a.x, a.y];
 };
-async function throwDart(base, p, xy, power) {
+async function throwDart(base, p, xy, flick) {
+  const f = flick || {};
   return call(base, '/api/match/throw', {
-    body: { ...authOf(p), aimX: xy[0], aimY: xy[1], power: power === undefined ? 0.7 : power },
+    body: {
+      ...authOf(p), aimX: xy[0], aimY: xy[1],
+      flickSpeed: f.speed === undefined ? srv.FLICK_IDEAL_SPEED : f.speed,
+      flickDrift: f.drift === undefined ? 0 : f.drift,
+    },
   });
 }
 async function throwTurn(base, p, aims) {
@@ -112,6 +117,30 @@ async function main() {
   check('ブル境界: 0.0374以内インブル / 0.0935以内アウター',
     sd(0, 0.0374).score === 50 && sd(0, 0.04).score === 25
     && sd(0, 0.0935).score === 25 && sd(0, 0.1).number === 20);
+
+  // フリック着弾: 理想速度は狙い中心、速いと高く・弱いと低く・横ずれはその方向へ
+  const flickMean = (speed, drift) => {
+    let sx = 0; let sy = 0; const n = 400;
+    for (let i = 0; i < n; i++) {
+      const d = srv.flickLanding(0, 0.6, speed, drift);
+      sx += d.x; sy += d.y;
+    }
+    return { x: sx / n, y: sy / n };
+  };
+  const idealMean = flickMean(srv.FLICK_IDEAL_SPEED, 0);
+  const fastMean = flickMean(2.6, 0);
+  const slowMean = flickMean(0.9, 0);
+  const driftMean = flickMean(srv.FLICK_IDEAL_SPEED, 1.2);
+  check('フリック: 理想速度は狙い中心に集まる',
+    Math.abs(idealMean.x) < 0.02 && Math.abs(idealMean.y - 0.6) < 0.02,
+    JSON.stringify(idealMean));
+  check('フリック: 速いと高く・弱いと低く着弾する',
+    fastMean.y > 0.72 && slowMean.y < 0.53,
+    JSON.stringify({ fastMean, slowMean }));
+  check('フリック: 横ずれはその方向へ寄る',
+    driftMean.x > 0.08, JSON.stringify(driftMean));
+  check('フリック: 最低速度は0.85（弱すぎはサーバーで拒否）',
+    srv.FLICK_MIN_SPEED === 0.85);
 
   const oldSave = {
     level: 5, xp: 560, totalJobs: 42, totalEarned: 3000,
@@ -162,8 +191,8 @@ async function main() {
   try {
     const base = guest.base;
     const health = await call(base, '/api/health');
-    check('health ok・versionはdarts1', health.data.ok === true
-      && health.data.version === '2026.12.17-darts1', JSON.stringify(health.data));
+    check('health ok・versionはdarts2', health.data.ok === true
+      && health.data.version === '2026.12.17-darts2', JSON.stringify(health.data));
     const index = await call(base, '/');
     check('index配信・version差し込み済み（プレースホルダ残りなし）',
       index.status === 200 && !index.text.includes('__CLEAN_APP_VERSION__'));
@@ -317,6 +346,15 @@ async function main() {
       && start501.data.match.maxRounds === null);
     const wrongTurn = await throwDart(base, B, T20);
     check('相手のターンの投擲は409', wrongTurn.status === 409);
+    const weakFlick = await throwDart(base, A, T20, { speed: 0.5, drift: 0 });
+    check('弱すぎるフリックは400で投げ直し（ターンは進まない）',
+      weakFlick.status === 400
+      && mpOf((await stateOf(base, A)).data.match, keyA).dartsThrown === 0,
+      JSON.stringify(weakFlick.data));
+    const noFlick = await call(base, '/api/match/throw', {
+      body: { ...authOf(A), aimX: 0, aimY: 0.6 },
+    });
+    check('フリックなしの投擲は400', noFlick.status === 400);
     let r = await throwTurn(base, A, [T20, T20, T20]);
     check('180で残り321・ターン交代・lastTurn記録',
       mpOf(r.data.match, keyA).remaining === 321

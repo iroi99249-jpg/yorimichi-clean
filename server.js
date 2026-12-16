@@ -4,7 +4,8 @@
 // コイン残高の正本はDiscord Bot側 economy。ここではTursoに
 // 「確定残高＋未同期台帳」を持ち、Botが /api/coin-sync/* で同期する。
 // 着弾・得点・勝敗・報酬はすべてサーバー権威。クライアントは
-// 狙い（aimX,aimY）とパワーだけを送り、着弾はサーバーが再計算する。
+// 狙い（aimX,aimY）とフリック（上向き速度・横ずれ）だけを送り、
+// 着弾はサーバーが再計算する（誤差もサーバー側で入れる）。
 // 旧「よりみちクリーン／ダンジョン」のセーブ（コイン・素材・レベル・
 // 衣装・旧キー）はそのまま読み込める（dartsキーを追加するだけ）。
 // 秘密情報はログ・応答に出さない。
@@ -19,7 +20,7 @@ const PUBLIC = path.join(__dirname, 'public');
 const COLORS = ['#55D6F5', '#FF8FAB', '#FFD166', '#8CE99A', '#B197FC', '#FFA94D', '#F1F3F5', '#63E6BE'];
 // デプロイのたびに上げる。開いている古いページは heartbeat / health の
 // version と比べて「アップデートしました。再読み込みしてください」を出す。
-const APP_VERSION = process.env.CLEAN_APP_VERSION || '2026.12.17-darts1';
+const APP_VERSION = process.env.CLEAN_APP_VERSION || '2026.12.17-darts2';
 const ADMIN_DISCORD_ID = (process.env.CLEAN_ADMIN_DISCORD_ID || '1113729501692698644').trim();
 const isAdminPlayer = (p) => !!(p && p.discordId && String(p.discordId) === ADMIN_DISCORD_ID);
 // メンテナンス状態。環境変数で初期ON、管理APIで実行中にON/OFFできる。
@@ -759,6 +760,20 @@ function gauss(sigma) {
 }
 function landing(aimX, aimY, sigma) {
   return scoreDart(aimX + gauss(sigma), aimY + gauss(sigma));
+}
+// フリック投擲: speed=上向きフリック速度（画面高さ/秒）、drift=横速度（画面高さ/秒、右が正）。
+// 速すぎると高く、弱いと低く、横ずれはその方向へ着弾が寄る。
+// ばらつき（手ブレ相当）はサーバー側で入れるので、必中申告はできない。
+const FLICK_IDEAL_SPEED = 1.55; // 理想のフリック速度
+const FLICK_MIN_SPEED = 0.85;   // これ未満は弱すぎて投げられない
+function flickLanding(aimX, aimY, speed, drift) {
+  const s = Math.max(0, Math.min(3.2, speed));
+  const d = Math.max(-2, Math.min(2, drift));
+  const offX = d * 0.10;
+  const offY = (s - FLICK_IDEAL_SPEED) * 0.16;
+  const sigma = SIGMA_OVERRIDE !== null ? SIGMA_OVERRIDE
+    : Math.min(0.3, 0.035 + Math.abs(s - FLICK_IDEAL_SPEED) * 0.10 + Math.abs(d) * 0.06);
+  return landing(aimX + offX, aimY + offY, sigma);
 }
 
 // ================= 試合 =================
@@ -1682,22 +1697,24 @@ const server = http.createServer(async (req, res) => {
         }
         let aimX = Number(body.aimX);
         let aimY = Number(body.aimY);
-        let power = Number(body.power);
-        if (!Number.isFinite(aimX) || !Number.isFinite(aimY) || !Number.isFinite(power)) {
-          return sendJson(res, 400, { ok: false, error: '狙いとパワーを送ってね' });
+        const flickSpeed = Number(body.flickSpeed);
+        const flickDrift = Number(body.flickDrift);
+        if (!Number.isFinite(aimX) || !Number.isFinite(aimY)
+          || !Number.isFinite(flickSpeed) || !Number.isFinite(flickDrift)) {
+          return sendJson(res, 400, { ok: false, error: '狙いとフリックを送ってね' });
+        }
+        if (flickSpeed < FLICK_MIN_SPEED) {
+          return sendJson(res, 400, { ok: false, error: 'フリックが弱すぎるよ。もっと勢いよく弾いてね' });
         }
         const now = Date.now();
         if (now - mp.lastThrowAt < THROW_INTERVAL_MS) {
           return sendJson(res, 429, { ok: false, error: '投げる間隔が短すぎるよ' });
         }
-        // 狙いは半径1.3まで（超えたらクランプ）、パワーは0..1
+        // 狙いは半径1.3まで（超えたらクランプ）。フリックは flickLanding 側でクランプ
         const aimR = Math.hypot(aimX, aimY);
         if (aimR > 1.3) { aimX *= 1.3 / aimR; aimY *= 1.3 / aimR; }
-        power = Math.max(0, Math.min(1, power));
-        const sigma = SIGMA_OVERRIDE !== null
-          ? SIGMA_OVERRIDE : 0.035 + Math.abs(power - 0.7) * 0.25;
         mp.lastThrowAt = now;
-        const dart = landing(aimX, aimY, sigma);
+        const dart = flickLanding(aimX, aimY, flickSpeed, flickDrift);
         const result = await applyDart(match, mp, dart);
         broadcastDart(match, mp, dart, p.id);
         if (match.status === 'finished') broadcastMatch(match, p.id);
@@ -1831,4 +1848,5 @@ if (require.main === module) {
 module.exports = {
   server, players, matches, CATALOG, APP_VERSION, maintenance,
   normalizeProfile, defaultProfile, scoreDart, aimFor, BOARD_ORDER,
+  flickLanding, FLICK_IDEAL_SPEED, FLICK_MIN_SPEED,
 };
