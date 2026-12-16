@@ -3,9 +3,10 @@
 // ログイン必須（名前はDiscord表示名固定）、未設定環境ではゲスト入室可。
 // コイン残高の正本はDiscord Bot側 economy。ここではTursoに
 // 「確定残高＋未同期台帳」を持ち、Botが /api/coin-sync/* で同期する。
-// 着弾・得点・勝敗・報酬はすべてサーバー権威。クライアントは
-// 狙い（aimX,aimY）とフリック（上向き速度・横ずれ）だけを送り、
-// 着弾はサーバーが再計算する（誤差もサーバー側で入れる）。
+// 着弾・得点・勝敗・報酬はすべてサーバー権威。照準はなく、
+// クライアントはダーツをスワイプした軌跡（開始・終了位置の横ずれ、
+// 上向き速度、横速度）だけを送り、着弾はサーバーが再計算する
+// （誤差もサーバー側で入れる）。
 // 旧「よりみちクリーン／ダンジョン」のセーブ（コイン・素材・レベル・
 // 衣装・旧キー）はそのまま読み込める（dartsキーを追加するだけ）。
 // 秘密情報はログ・応答に出さない。
@@ -20,7 +21,7 @@ const PUBLIC = path.join(__dirname, 'public');
 const COLORS = ['#55D6F5', '#FF8FAB', '#FFD166', '#8CE99A', '#B197FC', '#FFA94D', '#F1F3F5', '#63E6BE'];
 // デプロイのたびに上げる。開いている古いページは heartbeat / health の
 // version と比べて「アップデートしました。再読み込みしてください」を出す。
-const APP_VERSION = process.env.CLEAN_APP_VERSION || '2026.12.17-darts2';
+const APP_VERSION = process.env.CLEAN_APP_VERSION || '2026.12.17-darts3';
 const ADMIN_DISCORD_ID = (process.env.CLEAN_ADMIN_DISCORD_ID || '1113729501692698644').trim();
 const isAdminPlayer = (p) => !!(p && p.discordId && String(p.discordId) === ADMIN_DISCORD_ID);
 // メンテナンス状態。環境変数で初期ON、管理APIで実行中にON/OFFできる。
@@ -761,19 +762,28 @@ function gauss(sigma) {
 function landing(aimX, aimY, sigma) {
   return scoreDart(aimX + gauss(sigma), aimY + gauss(sigma));
 }
-// フリック投擲: speed=上向きフリック速度（画面高さ/秒）、drift=横速度（画面高さ/秒、右が正）。
-// 速すぎると高く、弱いと低く、横ずれはその方向へ着弾が寄る。
-// ばらつき（手ブレ相当）はサーバー側で入れるので、必中申告はできない。
-const FLICK_IDEAL_SPEED = 1.55; // 理想のフリック速度
-const FLICK_MIN_SPEED = 0.85;   // これ未満は弱すぎて投げられない
-function flickLanding(aimX, aimY, speed, drift) {
-  const s = Math.max(0, Math.min(3.2, speed));
-  const d = Math.max(-2, Math.min(2, drift));
-  const offX = d * 0.10;
-  const offY = (s - FLICK_IDEAL_SPEED) * 0.16;
+// スワイプ投擲（照準なし）: ダーツを掴んで上へスワイプした軌跡そのものが狙い。
+// startX/endX=スワイプ開始・終了位置の画面中央からの横ずれ（画面幅比、右が正）、
+// speed=上向きスワイプ速度（画面高さ/秒）、drift=横速度（画面高さ/秒、右が正）。
+// 横位置と横ずれで着弾の左右が、速度で上下が決まる（速いと高く、弱いと低く）。
+// ばらつき（手ブレ相当の誤差）はサーバー側で入れるので、必中申告はできない。
+const SWIPE_CENTER_SPEED = 1.9; // この速度で真ん中（ブル付近）に着弾
+const SWIPE_MIN_SPEED = 0.85;   // これ未満は弱すぎて投げられない
+function swipeLanding(swipe) {
+  const clampNum = (v, a, b) => Math.max(a, Math.min(b, v));
+  const startX = clampNum(Number(swipe.startX) || 0, -0.6, 0.6);
+  const endX = clampNum(Number(swipe.endX) || 0, -0.6, 0.6);
+  const speed = clampNum(Number(swipe.speed) || 0, 0, 3.4);
+  const drift = clampNum(Number(swipe.drift) || 0, -2.5, 2.5);
+  // 離した位置を重めに、開始位置も少し効かせる。横速度の分だけさらに流れる
+  let x = (startX * 0.35 + endX * 0.65) * 1.75 + drift * 0.07;
+  let y = (speed - SWIPE_CENTER_SPEED) * 1.05;
+  const r = Math.hypot(x, y);
+  if (r > 1.45) { x *= 1.45 / r; y *= 1.45 / r; }
   const sigma = SIGMA_OVERRIDE !== null ? SIGMA_OVERRIDE
-    : Math.min(0.3, 0.035 + Math.abs(s - FLICK_IDEAL_SPEED) * 0.10 + Math.abs(d) * 0.06);
-  return landing(aimX + offX, aimY + offY, sigma);
+    : Math.min(0.3, 0.042 + Math.abs(drift) * 0.035
+      + Math.max(0, speed - 2.7) * 0.06 + Math.max(0, 1.1 - speed) * 0.03);
+  return landing(x, y, sigma);
 }
 
 // ================= 試合 =================
@@ -1695,26 +1705,24 @@ const server = http.createServer(async (req, res) => {
         if (!mp || mp.key !== p.accountKey) {
           return sendJson(res, 409, { ok: false, error: 'いまはあなたのターンじゃないよ' });
         }
-        let aimX = Number(body.aimX);
-        let aimY = Number(body.aimY);
-        const flickSpeed = Number(body.flickSpeed);
-        const flickDrift = Number(body.flickDrift);
-        if (!Number.isFinite(aimX) || !Number.isFinite(aimY)
-          || !Number.isFinite(flickSpeed) || !Number.isFinite(flickDrift)) {
-          return sendJson(res, 400, { ok: false, error: '狙いとフリックを送ってね' });
+        const swipe = {
+          startX: Number(body.swipeStartX),
+          endX: Number(body.swipeEndX),
+          speed: Number(body.swipeSpeed),
+          drift: Number(body.swipeDrift),
+        };
+        if (!Object.values(swipe).every(Number.isFinite)) {
+          return sendJson(res, 400, { ok: false, error: 'スワイプの軌跡を送ってね' });
         }
-        if (flickSpeed < FLICK_MIN_SPEED) {
-          return sendJson(res, 400, { ok: false, error: 'フリックが弱すぎるよ。もっと勢いよく弾いてね' });
+        if (swipe.speed < SWIPE_MIN_SPEED) {
+          return sendJson(res, 400, { ok: false, error: 'スワイプが弱すぎるよ。もっと勢いよく投げてね' });
         }
         const now = Date.now();
         if (now - mp.lastThrowAt < THROW_INTERVAL_MS) {
           return sendJson(res, 429, { ok: false, error: '投げる間隔が短すぎるよ' });
         }
-        // 狙いは半径1.3まで（超えたらクランプ）。フリックは flickLanding 側でクランプ
-        const aimR = Math.hypot(aimX, aimY);
-        if (aimR > 1.3) { aimX *= 1.3 / aimR; aimY *= 1.3 / aimR; }
         mp.lastThrowAt = now;
-        const dart = flickLanding(aimX, aimY, flickSpeed, flickDrift);
+        const dart = swipeLanding(swipe);
         const result = await applyDart(match, mp, dart);
         broadcastDart(match, mp, dart, p.id);
         if (match.status === 'finished') broadcastMatch(match, p.id);
@@ -1848,5 +1856,5 @@ if (require.main === module) {
 module.exports = {
   server, players, matches, CATALOG, APP_VERSION, maintenance,
   normalizeProfile, defaultProfile, scoreDart, aimFor, BOARD_ORDER,
-  flickLanding, FLICK_IDEAL_SPEED, FLICK_MIN_SPEED,
+  swipeLanding, SWIPE_CENTER_SPEED, SWIPE_MIN_SPEED,
 };

@@ -1,6 +1,6 @@
 // よりみちダーツ サーバーテスト（依存ゼロ）
 // node test/test.js で全PASSすること。
-// 実HTTPで検証し、着弾は CLEAN_DARTS_SIGMA=0（狙い通り）、
+// 実HTTPで検証し、着弾は CLEAN_DARTS_SIGMA=0（スワイプ軌跡通り）、
 // CPU遅延・投擲間隔は環境変数で短縮する。
 'use strict';
 const { spawn } = require('child_process');
@@ -71,13 +71,18 @@ const aim = (number, mult) => {
   const a = aimFor(number, mult);
   return [a.x, a.y];
 };
-async function throwDart(base, p, xy, flick) {
-  const f = flick || {};
+// ボード座標 xy へ着弾するスワイプ軌跡へ逆算して投げる（sigma=0前提）
+// x=(startX*.35+endX*.65)*1.75+drift*.07 / y=(speed-1.9)*1.05
+async function throwDart(base, p, xy, swipe) {
+  const f = swipe || {};
+  const drift = f.drift === undefined ? 0 : f.drift;
+  const posX = (xy[0] - drift * 0.07) / 1.75;
   return call(base, '/api/match/throw', {
     body: {
-      ...authOf(p), aimX: xy[0], aimY: xy[1],
-      flickSpeed: f.speed === undefined ? srv.FLICK_IDEAL_SPEED : f.speed,
-      flickDrift: f.drift === undefined ? 0 : f.drift,
+      ...authOf(p),
+      swipeStartX: posX, swipeEndX: posX,
+      swipeSpeed: f.speed === undefined ? srv.SWIPE_CENTER_SPEED + xy[1] / 1.05 : f.speed,
+      swipeDrift: drift,
     },
   });
 }
@@ -118,29 +123,35 @@ async function main() {
     sd(0, 0.0374).score === 50 && sd(0, 0.04).score === 25
     && sd(0, 0.0935).score === 25 && sd(0, 0.1).number === 20);
 
-  // フリック着弾: 理想速度は狙い中心、速いと高く・弱いと低く・横ずれはその方向へ
-  const flickMean = (speed, drift) => {
+  // スワイプ着弾（照準なし）: 真ん中から中心速度でブル付近、速いと高く・
+  // 弱いと低く、開始/終了位置と横ずれで左右が決まる
+  const swipeMean = (swipe) => {
     let sx = 0; let sy = 0; const n = 400;
     for (let i = 0; i < n; i++) {
-      const d = srv.flickLanding(0, 0.6, speed, drift);
+      const d = srv.swipeLanding(swipe);
       sx += d.x; sy += d.y;
     }
     return { x: sx / n, y: sy / n };
   };
-  const idealMean = flickMean(srv.FLICK_IDEAL_SPEED, 0);
-  const fastMean = flickMean(2.6, 0);
-  const slowMean = flickMean(0.9, 0);
-  const driftMean = flickMean(srv.FLICK_IDEAL_SPEED, 1.2);
-  check('フリック: 理想速度は狙い中心に集まる',
-    Math.abs(idealMean.x) < 0.02 && Math.abs(idealMean.y - 0.6) < 0.02,
-    JSON.stringify(idealMean));
-  check('フリック: 速いと高く・弱いと低く着弾する',
-    fastMean.y > 0.72 && slowMean.y < 0.53,
+  const centerMean = swipeMean({ startX: 0, endX: 0, speed: srv.SWIPE_CENTER_SPEED, drift: 0 });
+  const fastMean = swipeMean({ startX: 0, endX: 0, speed: 2.6, drift: 0 });
+  const slowMean = swipeMean({ startX: 0, endX: 0, speed: 1.0, drift: 0 });
+  const rightMean = swipeMean({ startX: 0.3, endX: 0.3, speed: srv.SWIPE_CENTER_SPEED, drift: 0 });
+  const leftMean = swipeMean({ startX: -0.3, endX: -0.3, speed: srv.SWIPE_CENTER_SPEED, drift: 0 });
+  const driftMean = swipeMean({ startX: 0, endX: 0, speed: srv.SWIPE_CENTER_SPEED, drift: 1.2 });
+  check('スワイプ: 真ん中から中心速度はブル付近に集まる',
+    Math.abs(centerMean.x) < 0.02 && Math.abs(centerMean.y) < 0.02,
+    JSON.stringify(centerMean));
+  check('スワイプ: 速いと高く・弱いと低く着弾する',
+    fastMean.y > 0.6 && slowMean.y < -0.8,
     JSON.stringify({ fastMean, slowMean }));
-  check('フリック: 横ずれはその方向へ寄る',
-    driftMean.x > 0.08, JSON.stringify(driftMean));
-  check('フリック: 最低速度は0.85（弱すぎはサーバーで拒否）',
-    srv.FLICK_MIN_SPEED === 0.85);
+  check('スワイプ: 開始/終了位置の横ずれで左右が決まる',
+    rightMean.x > 0.4 && leftMean.x < -0.4,
+    JSON.stringify({ rightMean, leftMean }));
+  check('スワイプ: 横速度はその方向へ寄る',
+    driftMean.x > 0.05, JSON.stringify(driftMean));
+  check('スワイプ: 最低速度は0.85（弱すぎはサーバーで拒否）',
+    srv.SWIPE_MIN_SPEED === 0.85);
 
   const oldSave = {
     level: 5, xp: 560, totalJobs: 42, totalEarned: 3000,
@@ -191,11 +202,14 @@ async function main() {
   try {
     const base = guest.base;
     const health = await call(base, '/api/health');
-    check('health ok・versionはdarts2', health.data.ok === true
-      && health.data.version === '2026.12.17-darts2', JSON.stringify(health.data));
+    check('health ok・versionはdarts3', health.data.ok === true
+      && health.data.version === '2026.12.17-darts3', JSON.stringify(health.data));
     const index = await call(base, '/');
     check('index配信・version差し込み済み（プレースホルダ残りなし）',
       index.status === 200 && !index.text.includes('__CLEAN_APP_VERSION__'));
+    check('index: 照準なし・ダーツをスワイプする操作',
+      !index.text.includes('id="reticle"') && index.text.includes('ダーツをスワイプして投げる')
+      && index.text.includes('swipeStartX'));
     const me = await call(base, '/api/me');
     check('me: 未設定環境は configured=false, user=null',
       me.data.configured === false && me.data.user === null);
@@ -346,15 +360,15 @@ async function main() {
       && start501.data.match.maxRounds === null);
     const wrongTurn = await throwDart(base, B, T20);
     check('相手のターンの投擲は409', wrongTurn.status === 409);
-    const weakFlick = await throwDart(base, A, T20, { speed: 0.5, drift: 0 });
-    check('弱すぎるフリックは400で投げ直し（ターンは進まない）',
-      weakFlick.status === 400
+    const weakSwipe = await throwDart(base, A, T20, { speed: 0.5, drift: 0 });
+    check('弱すぎるスワイプは400で投げ直し（ターンは進まない）',
+      weakSwipe.status === 400
       && mpOf((await stateOf(base, A)).data.match, keyA).dartsThrown === 0,
-      JSON.stringify(weakFlick.data));
-    const noFlick = await call(base, '/api/match/throw', {
+      JSON.stringify(weakSwipe.data));
+    const noSwipe = await call(base, '/api/match/throw', {
       body: { ...authOf(A), aimX: 0, aimY: 0.6 },
     });
-    check('フリックなしの投擲は400', noFlick.status === 400);
+    check('スワイプ軌跡なし（旧aim申告）の投擲は400', noSwipe.status === 400);
     let r = await throwTurn(base, A, [T20, T20, T20]);
     check('180で残り321・ターン交代・lastTurn記録',
       mpOf(r.data.match, keyA).remaining === 321
@@ -543,14 +557,14 @@ async function main() {
       && afterCpuLeave.data.balance === balA3
       && afterCpuLeave.data.profile.darts.losses === lossesBefore + 1);
 
-    // ---- 狙いクランプ ----
+    // ---- 極端なスワイプのクランプ ----
     const mClamp = await call(base, '/api/match/create', {
       body: { ...authOf(A), mode: 'countup', cpuLevel: 0 },
     });
     const clampThrow = await throwDart(base, A, [0, 5]);
-    check('狙い半径1.3超はクランプされてミスになる',
+    check('極端なスワイプは半径1.45にクランプされてミスになる',
       clampThrow.status === 200 && clampThrow.data.dart.score === 0
-      && Math.hypot(clampThrow.data.dart.x, clampThrow.data.dart.y) <= 1.3001,
+      && Math.hypot(clampThrow.data.dart.x, clampThrow.data.dart.y) <= 1.4501,
       JSON.stringify(clampThrow.data.dart));
     await call(base, '/api/match/leave', { body: authOf(A) });
 
