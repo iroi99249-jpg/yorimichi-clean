@@ -75,6 +75,10 @@
   #gaugeLabel b { color: #8CE99A; }
   #gaugeOuter { flex: 1; height: 6px; min-width: 44px; }
   #gaugeFill { background: linear-gradient(90deg, #51CF66, #B2F2BB); box-shadow: 0 0 8px rgba(140,233,154,.7); }
+  #roleLine { font-size: 11.5px; color: #B9CBD6; margin-top: 3px; white-space: nowrap;
+    max-width: 56vw; overflow: hidden; text-overflow: ellipsis; }
+  #roleLine .stars { color: #FFD166; font-weight: 800; }
+  #roleLine .jail { color: #FF8FA3; font-weight: 800; }
 
   #topRight { position: absolute; top: calc(8px + env(safe-area-inset-top)); right: 10px;
     display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
@@ -142,6 +146,13 @@
   #workBtn .wName { font-size: 15px; font-weight: 800; }
   #workBtn .wReward { font-size: 12px; font-weight: 700; }
   @keyframes workPulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.045); } }
+  /* 2番目の近接アクション（犯罪など） */
+  #subBtn { position: absolute; right: 16px; bottom: calc(232px + env(safe-area-inset-bottom));
+    pointer-events: auto; display: none; padding: 9px 14px; border-radius: 999px;
+    border: 1px solid rgba(255,255,255,.4); background: rgba(17,21,28,.85);
+    color: #EAF6F8; font-size: 13px; font-weight: 800; cursor: pointer; min-height: 42px; }
+  #subBtn.show { display: block; }
+  #subBtn.crime { border-color: rgba(255,143,163,.7); color: #FFC9D4; }
 
   /* ---------- パネル（依頼・ショップ・プロフィール） ---------- */
   #panelWrap { position: fixed; inset: 0; z-index: 25; display: none; align-items: flex-end; justify-content: center;
@@ -209,6 +220,30 @@
     background: #FFD166; box-shadow: 0 0 10px rgba(255,209,102,.9); }
   #miniCancel { margin-top: 12px; background: none; border: none; color: #9AAAB8; font-size: 13px;
     cursor: pointer; padding: 8px 16px; min-height: 40px; }
+  /* カフェ注文パネル */
+  #cafeWrap { position: fixed; inset: 0; z-index: 26; display: none; align-items: flex-end;
+    justify-content: center; pointer-events: none;
+    padding: 0 14px calc(108px + env(safe-area-inset-bottom)); }
+  #cafeWrap.open { display: flex; }
+  #cafeCard { pointer-events: auto; width: min(430px, 100%); background: rgba(25,31,41,.95);
+    border: 1px solid rgba(255,143,171,.55); border-radius: 24px; padding: 16px 18px 14px;
+    text-align: center; box-shadow: 0 20px 50px rgba(0,0,0,.5); }
+  #cafeTitle { font-size: 18px; font-weight: 800; }
+  #cafeOrder { font-size: 15px; margin: 8px 0 2px; line-height: 1.6; }
+  #cafeTray { font-size: 22px; min-height: 34px; margin: 4px 0 8px; }
+  #cafeMenu { display: flex; flex-wrap: wrap; gap: 7px; justify-content: center; margin-bottom: 12px; }
+  .cafeItemBtn { min-height: 52px; padding: 8px 12px; border-radius: 14px; cursor: pointer;
+    border: 1px solid rgba(255,255,255,.25); background: rgba(255,255,255,.07);
+    color: #EAF6F8; font-size: 14px; font-weight: 700; }
+  .cafeItemBtn:active { background: rgba(255,143,171,.35); }
+  #cafeBarOuter { height: 12px; margin-bottom: 12px; }
+  #cafeFill { background: linear-gradient(90deg, #FF8FAB, #FFD166); }
+  #cafeServe { width: 100%; min-height: 60px; border-radius: 16px; border: none; cursor: pointer;
+    font-size: 19px; font-weight: 900; background: linear-gradient(160deg, #FF8FAB, #F06595);
+    color: #3D0A1E; }
+  #cafeServe:disabled { opacity: .45; }
+  #cafeCancel { margin-top: 8px; background: none; border: none; color: #9AAAB8;
+    font-size: 13px; cursor: pointer; padding: 8px 16px; min-height: 40px; }
 
   /* トースト・演出 */
   #toasts { position: fixed; z-index: 50; left: 50%; top: calc(64px + env(safe-area-inset-top));
@@ -260,7 +295,7 @@
   <div class="joinCard">
     <div class="logoIcon">🧹</div>
     <h1>よりみち<span class="accent">クリーン</span></h1>
-    <p>街のおそうじ・修理のお仕事をして、コインと素材を集めよう。<br>みんなできれいにすると、ボーナスももらえるよ。</p>
+    <p>役職を選んで街で暮らそう。清掃・修理、カフェ店員、配達員、警察…。<br>犯罪をすると指名手配★が付いて、警察に追われるよ。</p>
     <div id="joinLoading" class="joinNote">読み込み中…</div>
     <div id="guestForm" class="hidden">
       <input id="nameInput" maxlength="16" placeholder="なまえ" autocomplete="off">
@@ -288,6 +323,7 @@
         <span>Lv <b id="lvVal">1</b></span><span id="xpVal">XP 0</span>
         <span id="countChip">👥 <b>1</b>人</span><span id="totalChip">🧹 <b>0</b>件</span>
       </div>
+      <div id="roleLine">🚶 無職</div>
       <div class="barOuter" id="xpOuter"><div class="barFill" id="xpFill"></div></div>
       <div id="gaugeBox">
         <span id="gaugeLabel">✨ きれいさ <b id="gaugeVal">0%</b></span>
@@ -302,15 +338,17 @@
       <button class="sideBtn" id="reqBtn" title="依頼掲示板">📋<span class="badge hidden" id="reqBadge">0</span></button>
       <button class="sideBtn" id="shopBtn" title="道具ショップ">🛠</button>
       <button class="sideBtn" id="profBtn" title="プロフィール">👤</button>
+      <button class="sideBtn" id="roleBtn" title="役職">🎭</button>
       <button class="sideBtn" id="soundBtn" title="効果音">🔊</button>
     </div>
     <div class="chip" id="clockChip">🕐 --:--</div>
   </div>
 
-  <div id="help">WASD / 矢印キー：移動　Shift：ダッシュ<br>ドラッグ：カメラ　ホイール：ズーム<br>E：近くの仕事　Enter：チャット</div>
+  <div id="help">WASD / 矢印キー：移動　Shift：ダッシュ<br>ドラッグ：カメラ　ホイール：ズーム<br>E：近くのアクション　Enter：チャット</div>
   <div id="chatLog"></div>
   <div id="stickBase"><div id="stickKnob"></div></div>
   <button id="workBtn"><span class="wIcon">🧹</span><span class="wName">作業する</span><span class="wReward"></span></button>
+  <button id="subBtn"></button>
   <div id="bottomBar">
     <div id="stampRow"></div>
     <div id="chatRow">
@@ -331,6 +369,18 @@
     <div class="barOuter" id="miniBarOuter"><div class="barFill" id="miniFill"></div></div>
     <button id="miniAction">タップ！</button>
     <button id="miniCancel">やめる</button>
+  </div>
+</div>
+
+<div id="cafeWrap">
+  <div id="cafeCard">
+    <div id="cafeTitle">☕ 注文</div>
+    <div id="cafeOrder"></div>
+    <div id="cafeTray">トレー: （空）</div>
+    <div id="cafeMenu"></div>
+    <div class="barOuter" id="cafeBarOuter"><div class="barFill" id="cafeFill"></div></div>
+    <button id="cafeServe">出す！</button>
+    <button id="cafeCancel">やめる</button>
   </div>
 </div>
 
@@ -443,8 +493,11 @@ const S = {
   me: null,            // /api/me の応答
   myId: null, token: null, joined: false,
   profile: null, balance: 0, pendingDelta: 0,
-  catalog: { jobTypes: {}, tools: [], districts: [], cosmetics: [] },
+  catalog: { jobTypes: {}, tools: [], districts: [], cosmetics: [], roles: [], cafeMenu: [], rpSpots: null },
   players: new Map(),  // id -> {data, avatar}
+  npcs: new Map(),     // id -> {data, avatar}
+  policeEvent: null,
+  cafe: null,          // カフェ注文対応中
   jobs: new Map(),     // id -> {data, prop}
   requests: new Map(), // id -> data
   gauge: 0, gaugeMax: 100,
@@ -624,11 +677,18 @@ function normalizeCatalog(cat) {
     tools: Array.isArray(c.tools) ? c.tools : [],
     districts: Array.isArray(c.districts) ? c.districts : [],
     cosmetics: Array.isArray(c.cosmetics) ? c.cosmetics : [],
+    roles: Array.isArray(c.roles) ? c.roles : [],
+    cafeMenu: Array.isArray(c.cafeMenu) ? c.cafeMenu : [],
+    rpSpots: c.rpSpots || null,
   };
 }
 const jobType = (job) => S.catalog.jobTypes[job.type] || {};
 const jobLabel = (job) => job.label || jobType(job).label || jobType(job).name || job.type || 'お仕事';
 const jobIcon = (job) => job.icon || jobType(job).icon || '🧹';
+const ROLE_ICONS = { none: '🚶', cleaner: '🧹', repairer: '🔧', cafe: '☕', delivery: '🛵', police: '👮', doctor: '🩺' };
+const roleInfo = (id) => S.catalog.roles.find((r) => r.id === id)
+  || { id: id || 'none', label: '無職', icon: ROLE_ICONS[id] || '🚶' };
+const myRole = () => (S.profile && S.profile.role) || 'none';
 const districtName = (id) => {
   const d = S.catalog.districts.find((x) => x.id === id);
   return d ? d.name : (id || '');
@@ -687,6 +747,15 @@ function refreshHud() {
   $('gaugeFill').style.width = gp + '%';
   $('gaugeVal').textContent = Math.round(gp) + '%';
   $('countChip').innerHTML = `👥 <b>${S.players.size || 1}</b>人`;
+  const role = roleInfo(p.role);
+  let roleHtml = `${esc(role.icon)} ${esc(role.label)}`;
+  if (p.wanted > 0) roleHtml += `　<span class="stars">${'★'.repeat(p.wanted)}</span>`;
+  if (p.jailedUntil && p.jailedUntil > serverNow()) {
+    roleHtml += `　<span class="jail">🚔 刑務所 残り${Math.ceil((p.jailedUntil - serverNow()) / 1000)}秒</span>`;
+  }
+  if (p.delivery) roleHtml += `　📦 配達中（${esc(districtName(p.delivery.district))}）`;
+  if (p.stolenItems && p.stolenItems.length) roleHtml += `　💰 盗品${p.stolenItems.length}個`;
+  $('roleLine').innerHTML = roleHtml;
   const openReq = [...S.requests.values()].filter((r) => !r.claimedBy && !r.acceptedBy).length;
   $('reqBadge').textContent = openReq;
   $('reqBadge').classList.toggle('hidden', openReq === 0);
@@ -701,6 +770,11 @@ function applyProfile(profile, balance, pendingDelta) {
     }
     const me = myPlayer();
     if (me && profile.level) me.avatar.setLevel(profile.level);
+    if (me && (profile.role !== undefined || profile.wanted !== undefined)) {
+      me.avatar.setRoleInfo(S.profile.role, S.profile.wanted);
+      const uniform = roleInfo(S.profile.role).uniform;
+      me.avatar.setColor(uniform || S.profile.color || COLORS[0]);
+    }
   }
   if (balance != null) S.balance = balance;
   if (pendingDelta != null) S.pendingDelta = pendingDelta;
@@ -1638,6 +1712,164 @@ const DEFAULT_DISTRICTS = [
   { id: 'park', name: '公園', x: -56, z: 56, radius: 36, color: '#8CE99A' },
   { id: 'station', name: '駅前', x: 56, z: 56, radius: 36, color: '#55D6F5' },
 ];
+
+/* 街RPの実物プロップ（カフェ・配達・家・店・裏路地・刑務所）。
+   サーバーの rpSpots と同じ場所に建てる。光らせない・浮かせない。 */
+function buildRpProps() {
+  const spots = S.catalog.rpSpots;
+  if (!spots) return;
+  const wood = mat(0x9A7448, { roughness: 0.95 });
+  const darkMetal = mat(0x454C55, { roughness: 0.6, metalness: 0.4 });
+  const faceRy = (fx, fz, tx, tz) => Math.atan2(tx - fx, tz - fz);
+  const signPlane = (text, bg, fg, w, h, x, y, z, parent) => {
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(w, h),
+      new THREE.MeshBasicMaterial({ map: signTexture(text, bg, fg), side: THREE.DoubleSide }));
+    sign.position.set(x, y, z);
+    parent.add(sign);
+    return sign;
+  };
+  const smallHouse = (hx, hz, doorX, doorZ, roofColor, dark) => {
+    const g = new THREE.Group();
+    g.position.set(hx, 0, hz);
+    g.rotation.y = faceRy(hx, hz, doorX, doorZ);
+    townGroup.add(g);
+    const wall = dark ? 0xD8D2C4 : 0xFFF4E0;
+    box(5.4, 3.4, 4.6, mat(wall, { roughness: 0.92 }), 0, 1.7, 0, g);
+    roofPrism(6.2, 1.8, 5.4, mat(new THREE.Color(roofColor).getHex(),
+      { roughness: 0.85, flatShading: true }), 0, 3.4, 0, g);
+    box(0.95, 1.95, 0.1, mat(dark ? 0x5C4A33 : 0x8A5F3E), 0, 1.0, 2.34, g);
+    const winMat = dark ? mat(0x23272E, { roughness: 0.4 }) : sharedWindowMat;
+    for (const wx of [-1.7, 1.7]) {
+      const win = box(0.95, 1.0, 0.07, winMat, wx, 1.9, 2.34, g);
+      win.castShadow = false;
+      if (dark) { /* 閉まったシャッター */
+        for (let i = 0; i < 4; i++)
+          box(0.95, 0.09, 0.03, mat(0x6B7280), wx, 1.55 + i * 0.24, 2.39, g).castShadow = false;
+      }
+    }
+    /* ポスト（留守の家は郵便物が溜まっている） */
+    box(0.42, 0.5, 0.3, mat(dark ? 0x8A8F94 : 0xC65D4E), 2.1, 0.95, 3.1, g);
+    cyl(0.05, 0.05, 0.75, mat(0x7A5A3E), 2.1, 0.37, 3.1, g, 6);
+    if (dark) {
+      box(0.34, 0.06, 0.24, mat(0xFFFFFF), 2.1, 1.24, 3.1, g).rotation.z = 0.2;
+      box(0.3, 0.05, 0.22, mat(0xFFF3BF), 2.05, 1.32, 3.12, g).rotation.z = -0.15;
+    }
+    addCollider(hx, hz, 3.1);
+  };
+  for (const r of spots.recipients || []) smallHouse(r.houseX, r.houseZ, r.x, r.z, r.roof, false);
+  for (const h of spots.burglaryHouses || []) smallHouse(h.houseX, h.houseZ, h.x, h.z, '#5C4A5E', true);
+  /* カフェ: カウンター＋パラソル席 */
+  {
+    const c = spots.cafe;
+    const g = new THREE.Group(); g.position.set(c.x, 0, c.z); townGroup.add(g);
+    box(5.2, 1.15, 1.3, mat(0xFFF0F6, { roughness: 0.85 }), 0, 0.58, 0, g);
+    box(5.5, 0.12, 1.6, wood, 0, 1.22, 0, g);
+    box(5.2, 2.6, 0.25, mat(0xF7E8EE, { roughness: 0.9 }), 0, 1.3, -1.7, g);
+    signPlane('☕ カフェ', '#E3FAFC', '#0E6B8A', 4.2, 1.0, 0, 3.15, -1.55, g);
+    for (let i = 0; i < 4; i++) {
+      cyl(0.11, 0.09, 0.16, mat(0xFFFFFF), -1.8 + i * 1.2, 1.36, 0.25, g, 10);
+      box(0.5, 0.35, 0.4, mat([0xFF8FAB, 0xFFD166, 0x8CE99A, 0x55D6F5][i]), -1.8 + i * 1.2, 1.45, -0.35, g);
+    }
+    addCollider(c.x, c.z, 2.2);
+    for (const t of spots.cafeTables || []) {
+      const tg = new THREE.Group(); tg.position.set(t.x, 0, t.z); townGroup.add(tg);
+      cyl(0.75, 0.75, 0.08, mat(0xFFFFFF, { roughness: 0.7 }), 0, 0.78, 0, tg, 16);
+      cyl(0.06, 0.06, 0.78, darkMetal, 0, 0.39, 0, tg, 8);
+      cyl(0.05, 0.05, 2.3, wood, 0, 1.15, 0, tg, 8);
+      mesh(new THREE.ConeGeometry(1.55, 0.55, 10), mat(0xFF8FAB, { roughness: 0.9, flatShading: true }),
+        0, 2.45, 0, tg);
+      cyl(0.1, 0.08, 0.14, mat(0xFFFFFF), 0.3, 0.9, 0.2, tg, 10);
+    }
+  }
+  /* 配達ステーション: 荷物の山＋スクーター */
+  {
+    const d = spots.depot;
+    const g = new THREE.Group(); g.position.set(d.x, 0, d.z); townGroup.add(g);
+    box(1.1, 0.8, 1.1, mat(0xB08D5F, { roughness: 0.95 }), -1.2, 0.4, 0, g);
+    box(0.9, 0.7, 0.9, mat(0xC4A06B, { roughness: 0.95 }), -1.1, 1.15, 0.1, g).rotation.y = 0.3;
+    box(1.0, 0.75, 1.0, mat(0xA87B54, { roughness: 0.95 }), 0.1, 0.38, -0.7, g).rotation.y = -0.2;
+    box(0.8, 0.6, 0.8, mat(0xB08D5F, { roughness: 0.95 }), 0.2, 0.3, 0.8, g);
+    cyl(0.05, 0.05, 3.0, darkMetal, 1.6, 1.5, -0.6, g, 8);
+    signPlane('📦 配達ステーション', '#E3FAFC', '#0E6B8A', 3.4, 0.85, 1.6, 2.9, -0.6, g);
+    const sc = new THREE.Group(); sc.position.set(1.3, 0, 1.3); sc.rotation.y = 0.7; g.add(sc);
+    box(0.55, 0.5, 1.7, mat(0x55D6F5, { roughness: 0.5 }), 0, 0.55, 0, sc);
+    box(0.6, 0.65, 0.7, mat(0xF4F6F8, { roughness: 0.6 }), 0, 1.1, -0.55, sc);
+    for (const wz of [-0.75, 0.75]) {
+      const wheel = cyl(0.32, 0.32, 0.16, mat(0x2A3138), 0, 0.32, wz, sc, 14);
+      wheel.rotation.z = Math.PI / 2;
+    }
+    addCollider(d.x, d.z, 1.7);
+  }
+  /* 強盗対象の店 */
+  for (const shop of spots.robberyShops || []) {
+    const g = new THREE.Group();
+    g.position.set(shop.houseX, 0, shop.houseZ);
+    g.rotation.y = faceRy(shop.houseX, shop.houseZ, shop.x, shop.z);
+    townGroup.add(g);
+    box(6.4, 4.4, 4.8, mat(0xFFF8EC, { roughness: 0.9 }), 0, 2.2, 0, g);
+    box(6.9, 0.4, 5.3, mat(0xFFD166, { roughness: 0.8 }), 0, 4.6, 0, g);
+    signPlane(shop.sign, '#FFF3E0', '#9A5A12', 5.4, 1.05, 0, 3.7, 2.46, g);
+    const glass = box(3.6, 2.0, 0.08, sharedWindowMat, -1.1, 1.35, 2.44, g);
+    glass.castShadow = false;
+    box(1.05, 2.25, 0.1, mat(0xC65D4E, { roughness: 0.7 }), 2.1, 1.13, 2.44, g);
+    const awn = box(5.6, 0.09, 1.6, mat(0xFF8FAB, { roughness: 0.85 }), 0, 2.65, 3.1, g);
+    awn.rotation.x = 0.32;
+    box(0.7, 0.55, 0.55, darkMetal, -1.6, 0.85, 2.9, g); /* レジ */
+    addCollider(shop.houseX, shop.houseZ, 3.4);
+  }
+  /* 裏路地の買い取り屋 */
+  {
+    const f = spots.fence;
+    const g = new THREE.Group(); g.position.set(f.x, 0, f.z); townGroup.add(g);
+    box(1.0, 0.8, 1.0, mat(0x6B5B3E, { roughness: 0.95 }), 1.6, 0.4, -0.8, g).rotation.y = 0.4;
+    box(0.85, 0.7, 0.85, mat(0x5C4A33, { roughness: 0.95 }), 1.5, 1.15, -0.7, g).rotation.y = -0.2;
+    cyl(0.42, 0.42, 1.05, mat(0x495057, { roughness: 0.8 }), -1.5, 0.53, -0.6, g, 14);
+    const tarp = box(3.4, 0.08, 2.6, mat(0x3A4A42, { roughness: 1 }), 0.4, 2.5, -1.2, g);
+    tarp.rotation.x = 0.28;
+    for (const px of [-1.2, 2.0]) cyl(0.05, 0.05, 2.6, wood, px, 1.3, -2.2, g, 6);
+    box(1.6, 0.75, 0.8, wood, 0, 0.38, 0.9, g); /* 取引台 */
+  }
+  /* 警察署・刑務所 */
+  {
+    const j = spots.jail;
+    const g = new THREE.Group();
+    g.position.set(j.buildingX, 0, j.buildingZ);
+    g.rotation.y = faceRy(j.buildingX, j.buildingZ, j.x, j.z);
+    townGroup.add(g);
+    box(7.5, 4.6, 5.5, mat(0xEAF0F6, { roughness: 0.9 }), 0, 2.3, 0, g);
+    box(8.0, 0.45, 6.0, mat(0x4DABF7, { roughness: 0.8 }), 0, 4.85, 0, g);
+    signPlane('🚔 警察署・刑務所', '#12303F', '#EAF6F8', 5.6, 1.1, 0, 3.9, 2.81, g);
+    for (const wx of [-2.4, 0, 2.4]) {
+      const win = box(1.2, 1.3, 0.07, sharedWindowMat, wx, 2.2, 2.79, g);
+      win.castShadow = false;
+      for (let i = -1; i <= 1; i++)
+        box(0.07, 1.3, 0.04, darkMetal, wx + i * 0.4, 2.2, 2.85, g).castShadow = false;
+    }
+    box(1.1, 2.3, 0.1, mat(0x2A4A7A), 0, 1.15, 2.8, g);
+    addCollider(j.buildingX, j.buildingZ, 3.9);
+    /* 収監セル（鉄格子・ベンチ・清掃バケツ） */
+    const cell = new THREE.Group(); cell.position.set(j.x, 0, j.z); townGroup.add(cell);
+    flatCircle(4.6, mat(0xB9C2CC, { roughness: 0.95 }), 0, 0, 0.05, cell);
+    const barSide = (x0, z0, x1, z1) => {
+      const len = Math.hypot(x1 - x0, z1 - z0);
+      const n = Math.max(2, Math.round(len / 0.55));
+      for (let i = 0; i <= n; i++) {
+        cyl(0.045, 0.045, 2.7, darkMetal,
+          x0 + (x1 - x0) * i / n, 1.35, z0 + (z1 - z0) * i / n, cell, 6);
+      }
+      const top = box(len, 0.1, 0.1, darkMetal, (x0 + x1) / 2, 2.72, (z0 + z1) / 2, cell);
+      top.rotation.y = -Math.atan2(z1 - z0, x1 - x0);
+    };
+    barSide(-3.6, -3.6, 3.6, -3.6);
+    barSide(-3.6, -3.6, -3.6, 3.6);
+    barSide(3.6, -3.6, 3.6, 1.2);
+    barSide(-3.6, 3.6, 0.8, 3.6);
+    box(2.0, 0.12, 0.55, wood, -1.8, 0.55, -2.6, cell);
+    cyl(0.3, 0.24, 0.45, mat(0x4A7FB5, { roughness: 0.7 }), 1.8, 0.23, 1.6, cell, 12);
+    const broom = cyl(0.035, 0.035, 1.4, wood, 2.3, 0.7, 1.2, cell, 6);
+    broom.rotation.z = 0.35;
+  }
+}
 function buildDistricts(districts) {
   if (districtsBuilt) return;
   districtsBuilt = true;
@@ -1684,6 +1916,7 @@ function buildDistricts(districts) {
       lamp(d.x + 5, d.z + 5, true); bench(d.x - 4, d.z + 3, rr(0, 6));
     }
   }
+  buildRpProps();
   rng = makeRng(777);
   batchStatic(townGroup, 55);
   applyDayNight(); /* 区画側の街灯プール等の昼夜表示を合わせる */
@@ -1760,6 +1993,8 @@ class Avatar {
     this.id = data.id;
     this.name = data.name || 'ななし';
     this.level = data.level || 1;
+    this.role = data.role || 'none';
+    this.wanted = data.wanted || 0;
     this.pos = new THREE.Vector3(data.x || 0, 0, data.z || 0);
     this.target = this.pos.clone();
     this.ry = data.ry || 0; this.targetRy = this.ry;
@@ -1844,13 +2079,22 @@ class Avatar {
       this.group.remove(this.nameSprite);
       this.nameSprite.material.map.dispose(); this.nameSprite.material.dispose();
     }
-    this.nameSprite = textSprite(`${this.name}  Lv${this.level}`,
+    const icon = ROLE_ICONS[this.role] || '';
+    const stars = this.wanted > 0 ? ' ' + '★'.repeat(this.wanted) : '';
+    this.nameSprite = textSprite(`${icon ? icon + ' ' : ''}${this.name}  Lv${this.level}${stars}`,
       { fontSize: 40, pad: 20, scale: 0.0095 });
     this.nameSprite.position.y = 3.25;
     this.group.add(this.nameSprite);
   }
   setLevel(lv) {
     if (lv && lv !== this.level) { this.level = lv; this.refreshName(); }
+  }
+  setRoleInfo(role, wanted) {
+    const r = role || 'none';
+    const w = wanted || 0;
+    if (r !== this.role || w !== this.wanted) {
+      this.role = r; this.wanted = w; this.refreshName();
+    }
   }
   setColor(color) {
     for (const { m, mul } of this.clothMats)
@@ -1916,6 +2160,113 @@ class Avatar {
     }
   }
   dispose() { scene.remove(this.group); }
+}
+
+
+/* NPC（街の人・客・住人・買い取り屋・警察・事件）: 軽い見た目 */
+class NpcAvatar {
+  constructor(data) {
+    this.id = data.id;
+    this.pos = new THREE.Vector3(data.x || 0, 0, data.z || 0);
+    this.target = this.pos.clone();
+    this.ry = data.ry || 0; this.targetRy = this.ry;
+    this.moving = false;
+    this.walkPhase = Math.random() * 6;
+    const g = new THREE.Group(); this.group = g;
+    const body = new THREE.Group(); this.body = body; g.add(body);
+    const cloth = mat(new THREE.Color(data.color || '#FFD166').getHex(),
+      { map: fabricTex, roughness: 0.95 });
+    this.clothMat = cloth;
+    const skin = mat(0xF2C9A4, { roughness: 0.65 });
+    this.legL = new THREE.Group(); this.legL.position.set(-0.16, 0.85, 0); body.add(this.legL);
+    this.legR = new THREE.Group(); this.legR.position.set(0.16, 0.85, 0); body.add(this.legR);
+    for (const leg of [this.legL, this.legR]) {
+      mesh(new THREE.BoxGeometry(0.24, 0.8, 0.28), mat(0x46586E, { roughness: 0.97 }), 0, -0.4, 0, leg);
+    }
+    mesh(new THREE.CylinderGeometry(0.4, 0.48, 0.95, 14), cloth, 0, 1.32, 0, body);
+    this.armL = new THREE.Group(); this.armL.position.set(-0.5, 1.68, 0); body.add(this.armL);
+    this.armR = new THREE.Group(); this.armR.position.set(0.5, 1.68, 0); body.add(this.armR);
+    for (const arm of [this.armL, this.armR]) {
+      mesh(new THREE.BoxGeometry(0.2, 0.72, 0.22), cloth, 0, -0.33, 0, arm);
+      mesh(new THREE.SphereGeometry(0.13, 10, 8), skin, 0, -0.72, 0, arm);
+    }
+    const head = mesh(new THREE.SphereGeometry(0.4, 18, 14), skin, 0, 2.2, 0, body);
+    head.scale.set(0.94, 1.04, 0.98);
+    mesh(new THREE.SphereGeometry(0.44, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.46),
+      mat(0x3B2A20, { roughness: 0.92 }), 0, 2.32, 0, body);
+    if (data.kind === 'police') {
+      const capBrim = mesh(new THREE.CylinderGeometry(0.3, 0.34, 0.05, 14, 1, false, -0.7, 1.4),
+        mat(0x2A4A7A), 0, 2.42, 0.2, body);
+      capBrim.scale.set(1.25, 1, 1.5);
+    }
+    if (data.kind === 'thief') {
+      box(0.5, 0.6, 0.3, mat(0x8A6D3B, { roughness: 0.95 }), 0.45, 0.85, 0.25, body);
+    }
+    const disc = new THREE.Mesh(new THREE.CircleGeometry(0.58, 20),
+      new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.2, depthWrite: false }));
+    disc.rotation.x = -Math.PI / 2; disc.position.y = 0.04; g.add(disc);
+    this.nameSprite = textSprite(data.name || '街の人',
+      { fontSize: 36, pad: 18, scale: 0.0085, bg: 'rgba(17,21,28,0.45)' });
+    this.nameSprite.position.y = 3.05;
+    g.add(this.nameSprite);
+    g.position.copy(this.pos);
+    g.rotation.y = this.ry;
+    scene.add(g);
+  }
+  update(dt, now) {
+    const k = 1 - Math.exp(-dt * 7);
+    this.pos.lerp(this.target, k);
+    let dr = this.targetRy - this.ry;
+    while (dr > Math.PI) dr -= Math.PI * 2;
+    while (dr < -Math.PI) dr += Math.PI * 2;
+    this.ry += dr * k;
+    this.group.position.copy(this.pos);
+    this.group.rotation.y = this.ry;
+    if (this.moving) {
+      this.walkPhase += dt * 9;
+      const sw = Math.sin(this.walkPhase) * 0.6;
+      this.legL.rotation.x = sw; this.legR.rotation.x = -sw;
+      this.armL.rotation.x = -sw * 0.75; this.armR.rotation.x = sw * 0.75;
+      this.body.position.y = Math.abs(Math.cos(this.walkPhase)) * 0.06;
+    } else {
+      const t = now / 1000;
+      this.legL.rotation.x *= 0.85; this.legR.rotation.x *= 0.85;
+      this.armL.rotation.x = Math.sin(t * 1.6 + this.walkPhase) * 0.05;
+      this.armR.rotation.x = -Math.sin(t * 1.6 + this.walkPhase) * 0.05;
+      this.body.position.y = Math.sin(t * 1.9 + this.walkPhase) * 0.018;
+    }
+  }
+  dispose() { scene.remove(this.group); }
+}
+function upsertNpc(data) {
+  if (!data || data.id == null) return;
+  const id = String(data.id);
+  let entry = S.npcs.get(id);
+  if (!entry) {
+    entry = { data, avatar: new NpcAvatar(data) };
+    S.npcs.set(id, entry);
+  } else {
+    entry.data = Object.assign({}, entry.data, data);
+    entry.avatar.target.set(data.x ?? entry.avatar.target.x, 0, data.z ?? entry.avatar.target.z);
+    if (data.ry != null) entry.avatar.targetRy = data.ry;
+    entry.avatar.moving = !!data.moving;
+    if (data.color) entry.avatar.clothMat.color.copy(new THREE.Color(data.color));
+  }
+}
+function syncNpcs(list) {
+  const seen = new Set();
+  for (const n of list || []) {
+    if (!n || n.id == null) continue;
+    seen.add(String(n.id));
+    upsertNpc(n);
+  }
+  for (const id of [...S.npcs.keys()]) if (!seen.has(id)) removeNpc(id);
+}
+function removeNpc(id) {
+  const entry = S.npcs.get(String(id));
+  if (!entry) return;
+  entry.avatar.dispose();
+  S.npcs.delete(String(id));
 }
 
 /* ================================================================
@@ -2167,6 +2518,9 @@ function upsertPlayer(data, isInit) {
       entry.avatar.running = !!data.running;
     }
     if (data.level) entry.avatar.setLevel(data.level);
+    if (data.role !== undefined || data.wanted !== undefined) {
+      entry.avatar.setRoleInfo(entry.data.role, entry.data.wanted);
+    }
     if (data.color && id !== String(S.myId)) entry.avatar.setColor(data.color);
   }
   refreshHud();
@@ -2294,8 +2648,8 @@ async function doJoin(isRejoin) {
       localStorage.setItem('cleanColor', selectedColor);
       $('joinScreen').style.display = 'none';
       $('hud').style.display = 'block';
-      logLine('🧹 街を歩いて困りごとを探そう。近づくと作業できるよ', 'system', 6000);
-      toast('街に入ったよ！歩いて困りごとを探そう 🧹', 'good');
+      logLine('🎭 右の🎭ボタンで役職を選べるよ。街を歩いて仕事を探そう', 'system', 7000);
+      toast('街に入ったよ！🎭で役職を選んで働こう', 'good');
     } else {
       toast('再接続したよ', 'good');
     }
@@ -2339,6 +2693,8 @@ function applyJoin(data) {
   }
   syncJobs(data.jobs || []);
   syncRequests(data.requests || []);
+  syncNpcs(data.npcs || []);
+  S.policeEvent = data.policeEvent || null;
   normalizeGauge(data.gauge);
   applyProfile(data.profile, data.balance, data.pendingDelta);
   if (data.materials && S.profile) { S.profile.materials = data.materials; refreshHud(); }
@@ -2367,6 +2723,8 @@ function connectEvents() {
     if (d.players) for (const p of d.players) upsertPlayer(p, true);
     if (d.jobs) syncJobs(d.jobs);
     if (d.requests) syncRequests(d.requests);
+    if (d.npcs) syncNpcs(d.npcs);
+    if (d.policeEvent !== undefined) S.policeEvent = d.policeEvent;
     if (d.gauge != null) normalizeGauge(d.gauge);
   });
   on('join', (d) => { if (d.player) upsertPlayer(d.player); });
@@ -2405,6 +2763,11 @@ function connectEvents() {
     }
   });
   on('feed', (d) => { if (d.text) logLine(esc(d.text), 'feed'); });
+  on('npc', (d) => {
+    if (d.remove) removeNpc(d.remove);
+    if (d.npcs) for (const n of d.npcs) upsertNpc(n);
+  });
+  on('rp', (d) => handleRpEvent(d));
   es.onerror = () => {
     if (!S.joined || S.es !== es) return;
     /* デプロイ再起動の可能性。healthを叩いてメンテ表示に切り替える */
@@ -2416,6 +2779,85 @@ function connectEvents() {
       setTimeout(() => { if (S.joined) connectEvents(); }, 2500);
     }
   };
+}
+
+async function refreshRpState() {
+  try {
+    const d = await api('/api/rp/state', auth());
+    applyProfile(d.profile, d.balance, d.pendingDelta);
+    if (d.npcs) syncNpcs(d.npcs);
+    S.policeEvent = d.policeEvent || null;
+    refreshHud();
+  } catch (_) { /* 次のheartbeatで追いつく */ }
+}
+function snapSelf(x, z) {
+  const me = myPlayer();
+  if (!me || x == null || z == null) return;
+  me.avatar.pos.set(x, 0, z);
+  me.avatar.target.copy(me.avatar.pos);
+}
+function handleRpEvent(d) {
+  const mine = (id) => String(id) === String(S.myId);
+  if (d.kind === 'wanted') {
+    const entry = S.players.get(String(d.playerId));
+    if (entry) entry.avatar.setRoleInfo(entry.data.role, d.stars);
+    if (mine(d.playerId) && S.profile) {
+      const before = S.profile.wanted || 0;
+      S.profile.wanted = d.stars;
+      refreshHud();
+      if (d.stars > before) toast(`🚨 指名手配 ${'★'.repeat(d.stars)} になったよ！警察に気をつけて`, 'bad', 4600);
+      else if (d.stars < before && d.reason === 'decay') {
+        toast(d.stars > 0 ? `指名手配が ${'★'.repeat(d.stars)} に減ったよ` : '指名手配が消えたよ', 'good');
+      }
+    }
+  } else if (d.kind === 'arrest') {
+    if (mine(d.targetId)) {
+      snapSelf(d.x, d.z);
+      if (S.profile) {
+        S.profile.wanted = 0;
+        S.profile.jailedUntil = d.jailedUntil;
+        S.profile.stolenItems = [];
+        S.profile.delivery = null;
+      }
+      endMini();
+      closeCafe();
+      toast(`🚔 逮捕された…罰金${fmt(d.fine)}コイン${d.confiscated ? `・盗品${d.confiscated}個没収` : ''}<br>刑期 約${Math.ceil(d.jailMs / 1000)}秒。清掃作業で短くできるよ`, 'bad', 6000);
+      sfx.miss();
+      refreshHud();
+      refreshRpState();
+    } else if (mine(d.policeId)) {
+      toast(`🚔 逮捕成功！報酬 🪙+${fmt(d.reward)}コイン`, 'gold', 4600);
+      sfx.done();
+      refreshRpState();
+    }
+  } else if (d.kind === 'release') {
+    if (mine(d.playerId)) {
+      snapSelf(d.x, d.z);
+      if (S.profile) S.profile.jailedUntil = 0;
+      toast('🔓 出所したよ！もう捕まらないようにね', 'good', 4200);
+      refreshHud();
+    }
+  } else if (d.kind === 'patrolPay') {
+    if (mine(d.playerId)) {
+      toast(`👮 巡回給料 🪙+${fmt(d.reward)}コイン`, 'gold', 4200);
+      sfx.buy();
+      refreshRpState();
+    }
+  } else if (d.kind === 'policeEvent') {
+    S.policeEvent = d.event || null;
+    if (d.event && myRole() === 'police') {
+      toast(`🚨 ${esc(districtName(d.event.district))}で事件発生！駆けつけてね`, 'bad', 4600);
+    }
+  } else if (d.kind === 'pickpocketVictim') {
+    if (mine(d.playerId)) {
+      if (d.success) {
+        toast(`🤏 スリされた！🪙-${fmt(d.amount)}コイン…`, 'bad', 4600);
+        refreshRpState();
+      } else {
+        toast('🤏 誰かがスリしようとしてきたけど気づいた！', '', 3600);
+      }
+    }
+  }
 }
 function syncRequests(list) {
   S.requests.clear();
@@ -2432,6 +2874,14 @@ setInterval(async () => {
     if (maintKind === 'down' && !S.updateReady) { stopMaintPoll(); hideMaint(); }
     if (d && d.serverTime) S.serverOffset = d.serverTime - Date.now();
     if (d && (d.balance != null || d.profile)) applyProfile(d.profile, d.balance, d.pendingDelta);
+    if (d && d.rp && S.profile) {
+      S.profile.wanted = d.rp.wanted;
+      S.profile.jailedUntil = d.rp.jailedUntil;
+      S.profile.delivery = d.rp.delivery;
+      const me = myPlayer();
+      if (me) me.avatar.setRoleInfo(S.profile.role, S.profile.wanted);
+      refreshHud();
+    }
   } catch (e) {
     S.heartbeatFails++;
     if (e.status === 503) return; // メンテ表示はcheckServerState側
@@ -2474,6 +2924,7 @@ $('panelWrap').addEventListener('pointerdown', (e) => { if (e.target === $('pane
 $('reqBtn').onclick = () => showPanel('requests');
 $('shopBtn').onclick = () => { shopTab = 'tools'; showPanel('shop'); };
 $('profBtn').onclick = () => showPanel('profile');
+$('roleBtn').onclick = () => showPanel('roles');
 addEventListener('keydown', (e) => { if (e.key === 'Escape') hidePanel(); });
 
 function remainText(expiresAt) {
@@ -2592,6 +3043,54 @@ function renderPanel() {
     el.querySelectorAll('[data-cosmetic]').forEach((b) => {
       b.onclick = () => buyCosmetic(b.getAttribute('data-cosmetic'), b);
     });
+  } else if (openPanel === 'roles') {
+    const p = S.profile || {};
+    const cooldownMs = p.roleChangedAt ? p.roleChangedAt + 10 * 60 * 1000 - serverNow() : 0;
+    const cards = S.catalog.roles.map((role) => {
+      const current = p.role === role.id;
+      return `<div class="card">
+        <div class="cIcon">${esc(role.icon)}</div>
+        <div class="cBody">
+          <div class="cName">${esc(role.label)}${current ? ' <span style="color:#8CE99A">（いまの役職）</span>' : ''}</div>
+          <div class="cDesc">${esc(role.desc || '')}</div>
+        </div>
+        <button class="buyBtn ${current ? 'owned' : ''}" data-role="${esc(role.id)}"
+          ${current || cooldownMs > 0 ? 'disabled' : ''}>${current ? '就職中' : 'この役職になる'}</button>
+      </div>`;
+    }).join('');
+    const stolen = (p.stolenItems || []).map((i) =>
+      `<div class="cMeta">💰 ${esc(i.label)}（価値${fmt(i.value)}コイン）</div>`).join('');
+    const stats = p.crimeStats || {};
+    el.innerHTML = `
+      <div class="panelHead"><h2>🎭 役職<span class="accent">と暮らし</span></h2>
+        <button class="closeBtn" data-close>✕</button></div>
+      <p class="panelSub">役職はいつでも変えられるよ（転職後は10分クールダウン）。
+        清掃員・修理屋は得意な仕事で<b>報酬+20%・素材+1</b>。
+        カフェ店員は商店街のカフェ、配達員は広場の配達ステーション、警察は巡回・事件・逮捕で稼げるよ。<br>
+        ${cooldownMs > 0 ? `⏰ 転職クールダウン残り約${Math.ceil(cooldownMs / 60000)}分<br>` : ''}
+        ${p.wanted > 0 ? `🚨 指名手配 <b>${'★'.repeat(p.wanted)}</b>（10分で1つ減るよ）<br>` : ''}
+        ${p.jailedUntil && p.jailedUntil > serverNow()
+          ? `🚔 刑務所にいるよ（残り約${Math.ceil((p.jailedUntil - serverNow()) / 1000)}秒）。清掃作業で短くできるよ<br>` : ''}
+        犯罪（スリ・空き巣・強盗・闇取引）は警察以外なら誰でもできるけど、★が付くと警察に追われるよ。
+        逮捕されると罰金（★×300・所持金の半分まで）と刑期（★×1分）だよ。</p>
+      ${cards || '<div class="emptyNote">役職がまだ用意されていないみたい。</div>'}
+      <div class="card">
+        <div class="cIcon">🛡️</div>
+        <div class="cBody">
+          <div class="cName">スリ対象外設定 ${p.noSteal ? '<span style="color:#8CE99A">ON</span>' : 'OFF'}</div>
+          <div class="cDesc">ONにすると誰からもスリされなくなるよ。その代わり自分もスリできないよ。Lv3未満の人もスリ対象外だよ。</div>
+        </div>
+        <button class="buyBtn" data-nosteal>${p.noSteal ? 'OFFにする' : 'ONにする'}</button>
+      </div>
+      ${stolen ? `<p class="panelSub" style="margin-bottom:4px"><b style="color:#FFD166">盗品</b>
+        （商店街の裏路地の買い取り屋で価値の70%で売れるよ）</p>${stolen}` : ''}
+      <p class="panelSub" style="margin-top:10px">記録: スリ${stats.pickpocket || 0}回・空き巣${stats.burglary || 0}回・
+        強盗${stats.robbery || 0}回・逮捕した${stats.arrests || 0}回・逮捕された${stats.jailed || 0}回</p>`;
+    el.querySelectorAll('[data-role]').forEach((b) => {
+      b.onclick = () => setRole(b.getAttribute('data-role'), b);
+    });
+    const ns = el.querySelector('[data-nosteal]');
+    if (ns) ns.onclick = () => toggleNoSteal(ns);
   } else if (openPanel === 'profile') {
     const p = S.profile || {};
     const me = myPlayer();
@@ -2603,7 +3102,8 @@ function renderPanel() {
     el.innerHTML = `
       <div class="panelHead"><h2>👤 プロ<span class="accent">フィール</span></h2>
         <button class="closeBtn" data-close>✕</button></div>
-      <p class="panelSub">${esc(me ? me.data.name : '')}　Lv ${p.level || 1}　XP ${fmt(p.xp || 0)}</p>
+      <p class="panelSub">${esc(me ? me.data.name : '')}　Lv ${p.level || 1}　XP ${fmt(p.xp || 0)}　
+        ${esc(roleInfo(p.role).icon)} ${esc(roleInfo(p.role).label)}${p.wanted ? '　' + '★'.repeat(p.wanted) : ''}</p>
       <div class="statGrid">
         <div class="statBox"><div class="sLabel">🪙 コイン</div>
           <div class="sValue">${fmt(S.balance)}<span class="unit"> 枚</span></div></div>
@@ -2634,6 +3134,34 @@ function renderPanel() {
   });
   const close = el.querySelector('[data-close]');
   if (close) close.onclick = hidePanel;
+}
+
+async function setRole(roleId, btn) {
+  btn.disabled = true; btn.textContent = '転職中…';
+  try {
+    const d = await api('/api/role/set', Object.assign(auth(), { role: roleId }));
+    applyProfile(d.profile, d.balance, d.pendingDelta);
+    const role = roleInfo(roleId);
+    toast(`${esc(role.icon)} 「${esc(role.label)}」になったよ！`, 'good');
+    sfx.good();
+    renderPanel();
+  } catch (e) {
+    toast('転職できなかったよ: ' + esc(e.message), 'bad');
+    renderPanel();
+  }
+}
+async function toggleNoSteal(btn) {
+  btn.disabled = true;
+  try {
+    const d = await api('/api/rp/settings',
+      Object.assign(auth(), { noSteal: !(S.profile && S.profile.noSteal) }));
+    applyProfile(d.profile, d.balance, d.pendingDelta);
+    toast(S.profile.noSteal ? '🛡️ スリ対象外をONにしたよ' : 'スリ対象外をOFFにしたよ', 'good');
+    renderPanel();
+  } catch (e) {
+    toast('設定できなかったよ: ' + esc(e.message), 'bad');
+    renderPanel();
+  }
 }
 async function acceptRequest(requestId, btn) {
   btn.disabled = true; btn.textContent = '受注中…';
@@ -2725,9 +3253,10 @@ function bonusCelebration(bonus) {
 /* ================================================================
    仕事開始・ミニ操作（tap / timing / hold）・完了
    ================================================================ */
-let nearestJob = null;
+let nearestAction = null;
+let secondAction = null;
 async function startWork(job) {
-  if (S.working || !job || S.maintenance) return;
+  if (S.working || S.cafe || !job || S.maintenance) return;
   const me = myPlayer();
   if (me) { /* 仕事の方を向く */
     me.avatar.ry = me.avatar.targetRy =
@@ -2782,7 +3311,12 @@ function endMini() {
   $('miniWrap').classList.remove('open');
   $('miniAction').classList.remove('holding');
 }
-$('miniCancel').onclick = () => { clearPending(); endMini(); toast('作業をやめたよ', '', 2000); };
+$('miniCancel').onclick = () => {
+  if (S.working && S.working.rp) cancelRpAction();
+  else clearPending();
+  endMini();
+  toast('作業をやめたよ', '', 2000);
+};
 function miniPress() {
   const w = S.working;
   if (!w || w.done) return;
@@ -2833,7 +3367,8 @@ function checkMiniComplete() {
     return;
   }
   w.done = true;
-  completeWork(w);
+  if (w.rp) completeRp(w);
+  else completeWork(w);
 }
 async function completeWork(w) {
   $('miniAction').textContent = '完了！🎉';
@@ -2863,6 +3398,7 @@ async function completeWork(w) {
     const matText = Object.entries(gained || {}).filter(([, n]) => n > 0)
       .map(([k, n]) => `${matMeta(k).icon} ${esc(matMeta(k).name)}+${fmt(n)}`).join('　');
     toast(`🎉 「${esc(jobLabel(w.job))}」完了！<br>🪙 +${fmt(d.reward || 0)}コイン` +
+      `${d.roleBonus ? `（役職ボーナス+${fmt(d.roleBonus)}）` : ''}` +
       `${d.xp ? `　⭐ XP+${fmt(d.xp)}` : ''}${matText ? `<br>${matText}` : ''}`, 'good', 4600);
     sfx.done();
     logLine(`🧹 「${esc(jobLabel(w.job))}」を完了して 🪙${fmt(d.reward || 0)}コイン` +
@@ -2880,8 +3416,195 @@ async function completeWork(w) {
     endMini();
   }
 }
-$('workBtn').onclick = () => { if (nearestJob) startWork(nearestJob); };
+$('workBtn').onclick = () => { if (nearestAction) doAction(nearestAction); };
+$('subBtn').onclick = () => { if (secondAction) doAction(secondAction); };
 
+
+/* ================================================================
+   街RPアクション（カフェ・配達・警察・犯罪・逮捕・刑務所）
+   近づいたときだけボタンが出る。方向・距離の案内はしない。
+   ================================================================ */
+function doAction(act) {
+  if (!act || S.working || S.cafe || S.maintenance) return;
+  if (act.kind === 'job') startWork(act.job);
+  else startRpAction(act);
+}
+const RP_MINI = {
+  pickpocket: 'timing', burglary: 'hold', robbery: 'hold', fence: 'tap',
+  police_event: 'hold', arrest: 'timing', jail_labor: 'tap',
+};
+const RP_HINT = {
+  pickpocket: 'タイミングを合わせてスリしよう。失敗や目撃で★が付くよ',
+  burglary: '長押しで物色しよう。警報が鳴ると★+2だよ',
+  robbery: '長押しで脅そう。成功しても★+3、警察が来るよ',
+  fence: '連打で取引しよう。目撃されると★+1だよ',
+  police_event: '長押しで事件を制圧しよう',
+  arrest: 'タイミングを合わせて捕まえよう。逃げられたら追いかけてね',
+  jail_labor: '連打で清掃しよう。刑期が15秒短くなるよ',
+};
+async function startRpAction(act) {
+  const me = myPlayer();
+  if (me && act.x != null) {
+    me.avatar.ry = me.avatar.targetRy = Math.atan2(act.x - me.avatar.pos.x, act.z - me.avatar.pos.z);
+  }
+  if (act.kind === 'delivery_complete') {
+    try {
+      const d = await api('/api/rp/complete',
+        Object.assign(auth(), { action: 'delivery', txId: uuid() }));
+      applyProfile(d.profile, d.balance, d.pendingDelta);
+      toast(`📦 荷物を届けたよ！<br>🪙 +${fmt(d.reward || 0)}コイン`, 'good', 4200);
+      sfx.done();
+    } catch (e) {
+      toast('届けられなかったよ: ' + esc(e.message), 'bad');
+    }
+    refreshHud();
+    return;
+  }
+  try {
+    const d = await api('/api/rp/start',
+      Object.assign(auth(), { action: act.kind, targetId: act.targetId || '' }));
+    if (act.kind === 'delivery_pickup') {
+      applyProfile(d.profile, d.balance, d.pendingDelta);
+      toast(`📦 荷物を受け取ったよ！<br>宛先は<b>${esc(d.districtName || '')}</b>の家だよ。歩いて探してね`, 'good', 5200);
+      logLine(`📦 配達先は${esc(d.districtName || '')}だよ`, 'system', 8000);
+      sfx.good();
+      refreshHud();
+      return;
+    }
+    if (act.kind === 'cafe') { openCafe(d, act); return; }
+    beginRpMini(act, d.durationMs || 4000);
+  } catch (e) {
+    toast('できなかったよ: ' + esc(e.message), 'bad');
+  }
+}
+function beginRpMini(act, durationMs) {
+  const me = myPlayer();
+  if (me) me.avatar.working = true;
+  const mini = RP_MINI[act.kind] || 'tap';
+  S.working = {
+    rp: true, action: act.kind, targetId: act.targetId || '',
+    job: { id: act.targetId || act.kind, x: act.x || 0, z: act.z || 0 },
+    mini, txId: uuid(), ticket: null,
+    durationMs: Math.max(1200, durationMs),
+    startedAt: performance.now(), progress: 0, done: false,
+    tapsNeeded: clamp(Math.round(durationMs / 330), 9, 48),
+    hitsNeeded: 3, hits: 0, holding: false,
+    markerPos: 0, markerDir: 1, zoneStart: 0.38 + Math.random() * 0.24, zoneWidth: 0.2,
+    materialsBefore: Object.assign({}, materials()),
+  };
+  $('miniTitle').textContent = `${act.icon} ${act.label}`;
+  $('miniHint').textContent = RP_HINT[act.kind] || 'がんばろう！';
+  $('miniAction').textContent =
+    mini === 'tap' ? '連打！👆' : mini === 'timing' ? '今だ！タップ' : '長押し…✋';
+  $('timingTrack').style.display = mini === 'timing' ? 'block' : 'none';
+  $('miniFill').style.width = '0%';
+  $('miniWrap').classList.add('open');
+  $('workBtn').classList.remove('show');
+  $('subBtn').classList.remove('show');
+  hidePanel();
+}
+async function completeRp(w) {
+  $('miniAction').textContent = '完了！';
+  try {
+    const d = await api('/api/rp/complete', Object.assign(auth(), {
+      action: w.action, targetId: w.targetId, txId: w.txId,
+    }));
+    applyProfile(d.profile, d.balance, d.pendingDelta);
+    const rewardText = d.reward ? `<br>🪙 +${fmt(d.reward)}コイン` : '';
+    toast(`${esc(d.message || '完了したよ')}${rewardText}`,
+      d.success === false ? 'bad' : 'good', 5000);
+    if (d.success === false) sfx.miss(); else sfx.done();
+    if (d.item) logLine(`💰 盗品「${esc(d.item.label)}」を手に入れたよ`, 'system');
+  } catch (e) {
+    toast('できなかったよ: ' + esc(e.message), 'bad', 4600);
+    sfx.miss();
+  } finally {
+    endMini();
+    refreshHud();
+  }
+}
+function cancelRpAction() {
+  api('/api/rp/cancel', auth()).catch(() => {});
+}
+/* カフェ注文: 注文を見て、メニューから選んでトレーに乗せて出す */
+function openCafe(d, act) {
+  S.cafe = {
+    targetId: act.targetId, order: d.order || [], menu: d.menu || S.catalog.cafeMenu,
+    tray: [], durationMs: d.durationMs || 20000,
+    startedAt: performance.now(), txId: uuid(), serving: false,
+  };
+  $('cafeOrder').innerHTML = '注文: ' + S.cafe.order.map((o) =>
+    `<b>${esc(o.icon)} ${esc(o.label)}</b>`).join('　');
+  renderCafeTray();
+  $('cafeMenu').innerHTML = S.cafe.menu.map((m) =>
+    `<button class="cafeItemBtn" data-menu="${esc(m.id)}">${esc(m.icon)} ${esc(m.label)}</button>`).join('');
+  $('cafeMenu').querySelectorAll('[data-menu]').forEach((b) => {
+    b.onclick = () => {
+      if (!S.cafe || S.cafe.tray.length >= 6) return;
+      S.cafe.tray.push(b.getAttribute('data-menu'));
+      sfx.tap();
+      renderCafeTray();
+    };
+  });
+  $('cafeServe').disabled = false;
+  $('cafeServe').textContent = '出す！';
+  $('cafeFill').style.width = '0%';
+  $('cafeWrap').classList.add('open');
+  $('workBtn').classList.remove('show');
+  $('subBtn').classList.remove('show');
+  hidePanel();
+  const me = myPlayer();
+  if (me) me.avatar.working = true;
+}
+function renderCafeTray() {
+  if (!S.cafe) return;
+  const icons = S.cafe.tray.map((id) => {
+    const m = S.cafe.menu.find((x) => x.id === id);
+    return m ? m.icon : '🍽️';
+  });
+  $('cafeTray').textContent = 'トレー: ' + (icons.length ? icons.join(' ') : '（空）');
+}
+function closeCafe() {
+  S.cafe = null;
+  $('cafeWrap').classList.remove('open');
+  const me = myPlayer();
+  if (me && !S.working) me.avatar.working = false;
+}
+$('cafeTray').onclick = () => {
+  if (S.cafe) { S.cafe.tray = []; renderCafeTray(); }
+};
+$('cafeCancel').onclick = () => {
+  cancelRpAction();
+  closeCafe();
+  toast('注文対応をやめたよ', '', 2000);
+};
+$('cafeServe').onclick = async () => {
+  const cafe = S.cafe;
+  if (!cafe || cafe.serving) return;
+  cafe.serving = true;
+  const btn = $('cafeServe');
+  btn.disabled = true;
+  const remain = cafe.durationMs - (performance.now() - cafe.startedAt);
+  if (remain > 0) {
+    btn.textContent = '仕上げ中…☕';
+    await new Promise((r) => setTimeout(r, remain));
+  }
+  if (S.cafe !== cafe) return;
+  try {
+    const d = await api('/api/rp/complete', Object.assign(auth(), {
+      action: 'cafe', targetId: cafe.targetId, txId: cafe.txId, madeIds: cafe.tray,
+    }));
+    applyProfile(d.profile, d.balance, d.pendingDelta);
+    toast(`☕ ${esc(d.message || '注文を出したよ')}<br>🪙 +${fmt(d.reward || 0)}コイン`,
+      d.perfect ? 'gold' : 'good', 4600);
+    sfx.done();
+  } catch (e) {
+    toast('出せなかったよ: ' + esc(e.message), 'bad');
+  } finally {
+    closeCafe();
+    refreshHud();
+  }
+};
 /* ================================================================
    チャット・スタンプ
    ================================================================ */
@@ -2922,7 +3645,7 @@ addEventListener('keydown', (e) => {
       document.activeElement === $('nameInput')) return;
   keys[e.key.toLowerCase()] = true;
   if (e.key === 'Enter' && S.joined) { e.preventDefault(); $('chatInput').focus(); }
-  if ((e.key.toLowerCase() === 'e') && nearestJob && !S.working) startWork(nearestJob);
+  if ((e.key.toLowerCase() === 'e') && nearestAction && !S.working && !S.cafe) doAction(nearestAction);
 });
 addEventListener('keyup', (e) => { keys[e.key.toLowerCase()] = false; });
 addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
@@ -3004,7 +3727,7 @@ function updateMovement(dt) {
   if (!me || !S.joined || S.maintenance) return;
   const av = me.avatar;
   let ix = 0, iz = 0;
-  if (!S.working && !openPanel) {
+  if (!S.working && !S.cafe && !openPanel) {
     if (keys.w || keys.arrowup) iz -= 1;
     if (keys.s || keys.arrowdown) iz += 1;
     if (keys.a || keys.arrowleft) ix -= 1;
@@ -3020,7 +3743,8 @@ function updateMovement(dt) {
     const dirX = fwd.x * -nz + right.x * nx;
     const dirZ = fwd.z * -nz + right.z * nx;
     const dl = Math.hypot(dirX, dirZ) || 1;
-    const speed = (running ? 13 : 7) * clamp(len, 0, 1);
+    const carrying = !!(S.profile && S.profile.delivery);
+    const speed = (carrying ? Math.min(running ? 13 : 7, 8.5) : (running ? 13 : 7)) * clamp(len, 0, 1);
     av.pos.x += dirX / dl * speed * dt;
     av.pos.z += dirZ / dl * speed * dt;
     const targetRy = Math.atan2(dirX, dirZ);
@@ -3047,6 +3771,16 @@ function updateMovement(dt) {
   if (distC > WORLD_RADIUS - 1.5) {
     av.pos.x *= (WORLD_RADIUS - 1.5) / distC;
     av.pos.z *= (WORLD_RADIUS - 1.5) / distC;
+  }
+  /* 収監中は刑務所の範囲から出られない */
+  const jailSpot = S.catalog.rpSpots && S.catalog.rpSpots.jail;
+  if (jailSpot && S.profile && S.profile.jailedUntil > serverNow()) {
+    const jx = av.pos.x - jailSpot.x, jz = av.pos.z - jailSpot.z;
+    const jd = Math.hypot(jx, jz);
+    if (jd > 6) {
+      av.pos.x = jailSpot.x + jx / jd * 6;
+      av.pos.z = jailSpot.z + jz / jd * 6;
+    }
   }
   av.target.copy(av.pos);
   /* 100ms間隔で位置送信（変化があるとき） */
@@ -3153,41 +3887,145 @@ function drawMinimap() {
   ctx.restore();
 }
 let nearbyTimer = 0, reqRenderTimer = 0;
+function collectActions(me) {
+  const acts = [];
+  const px = me.avatar.pos.x, pz = me.avatar.pos.z;
+  const profile = S.profile || {};
+  const role = myRole();
+  const jailed = profile.jailedUntil && profile.jailedUntil > serverNow();
+  const spots = S.catalog.rpSpots;
+  const add = (act) => {
+    act.dist = Math.hypot(act.x - px, act.z - pz);
+    if (act.dist <= (act.range || 4.2)) acts.push(act);
+  };
+  if (jailed) {
+    if (spots) add({ kind: 'jail_labor', icon: '🧹', label: '清掃作業する', sub: '刑期が15秒短くなる',
+      x: spots.jail.x, z: spots.jail.z, range: 4.5, priority: 0 });
+    return acts;
+  }
+  if (role === 'police') {
+    for (const [id, entry] of S.players) {
+      if (id === String(S.myId) || !(entry.data.wanted > 0) || entry.data.jailed) continue;
+      add({ kind: 'arrest', targetId: id, icon: '🚔', label: '逮捕する',
+        sub: `${entry.data.name} ${'★'.repeat(entry.data.wanted)}`,
+        x: entry.avatar.pos.x, z: entry.avatar.pos.z, range: 4.2, priority: 1 });
+    }
+    if (S.policeEvent) {
+      add({ kind: 'police_event', targetId: S.policeEvent.id, icon: '🚨', label: '事件に対応する',
+        sub: districtName(S.policeEvent.district),
+        x: S.policeEvent.x, z: S.policeEvent.z, range: 4.2, priority: 5 });
+    }
+  }
+  if (profile.delivery) {
+    for (const entry of S.npcs.values()) {
+      if (entry.data.kind === 'recipient'
+          && entry.data.recipientId === profile.delivery.recipientId) {
+        add({ kind: 'delivery_complete', icon: '📦', label: '荷物を渡す', sub: '配達完了',
+          x: entry.avatar.pos.x, z: entry.avatar.pos.z, range: 4.2, priority: 2 });
+      }
+    }
+  }
+  if (role === 'cafe') {
+    for (const [id, entry] of S.npcs) {
+      if (entry.data.kind !== 'customer' || entry.data.available === false) continue;
+      add({ kind: 'cafe', targetId: id, icon: '☕', label: '注文を聞く', sub: 'カフェのお客さん',
+        x: entry.avatar.pos.x, z: entry.avatar.pos.z, range: 4.2, priority: 3 });
+    }
+  }
+  if (role === 'delivery' && !profile.delivery && spots) {
+    add({ kind: 'delivery_pickup', icon: '🛵', label: '荷物を受け取る', sub: '配達ステーション',
+      x: spots.depot.x, z: spots.depot.z, range: 4.2, priority: 4 });
+  }
+  /* 既存の清掃・修理仕事（最寄り1件） */
+  let bestJob = null, bestJobDist = 1e9;
+  for (const { data: job } of S.jobs.values()) {
+    if (!jobAvailable(job)) continue;
+    const d = Math.hypot(job.x - px, job.z - pz);
+    if (d < bestJobDist) { bestJobDist = d; bestJob = job; }
+  }
+  if (bestJob) {
+    add({ kind: 'job', job: bestJob, icon: jobIcon(bestJob), label: jobLabel(bestJob),
+      sub: `🪙 ${fmt((bestJob.reward || 0) + (bestJob.bonus || 0))}コイン`
+        + (bestJob.expiresAt ? `　⏰${remainText(bestJob.expiresAt)}` : ''),
+      x: bestJob.x, z: bestJob.z, range: 3.6, priority: 6 });
+  }
+  if (role !== 'police' && spots) {
+    if (profile.stolenItems && profile.stolenItems.length) {
+      add({ kind: 'fence', icon: '💰', label: '盗品を売る',
+        sub: `盗品${profile.stolenItems.length}個・価値の70%`,
+        x: spots.fence.x, z: spots.fence.z, range: 4.2, priority: 7, crime: true });
+    }
+    for (const h of spots.burglaryHouses || []) {
+      add({ kind: 'burglary', targetId: h.id, icon: '🏠', label: '空き巣に入る',
+        sub: '留守の家・警報に注意', x: h.x, z: h.z, range: 4.2, priority: 8, crime: true });
+    }
+    for (const shop of spots.robberyShops || []) {
+      add({ kind: 'robbery', targetId: shop.id, icon: '🔫', label: '強盗する',
+        sub: '★+3・警察が来る', x: shop.x, z: shop.z, range: 4.2, priority: 9, crime: true });
+    }
+    if (!profile.noSteal) {
+      let bestTarget = null;
+      for (const [id, entry] of S.npcs) {
+        if (entry.data.kind !== 'townsfolk') continue;
+        const d = Math.hypot(entry.avatar.pos.x - px, entry.avatar.pos.z - pz);
+        if (d <= 3.6 && (!bestTarget || d < bestTarget.dist)) {
+          bestTarget = { kind: 'pickpocket', targetId: id, icon: '🤏', label: 'スリする',
+            sub: '街の人', x: entry.avatar.pos.x, z: entry.avatar.pos.z,
+            range: 3.6, priority: 10, crime: true, dist: d };
+        }
+      }
+      for (const [id, entry] of S.players) {
+        if (id === String(S.myId) || entry.data.jailed || (entry.data.level || 1) < 3) continue;
+        const d = Math.hypot(entry.avatar.pos.x - px, entry.avatar.pos.z - pz);
+        if (d <= 3.6 && (!bestTarget || d < bestTarget.dist)) {
+          bestTarget = { kind: 'pickpocket', targetId: id, icon: '🤏', label: 'スリする',
+            sub: entry.data.name, x: entry.avatar.pos.x, z: entry.avatar.pos.z,
+            range: 3.6, priority: 10, crime: true, dist: d };
+        }
+      }
+      if (bestTarget) acts.push(bestTarget);
+    }
+  }
+  acts.sort((a, b) => (a.priority - b.priority) || (a.dist - b.dist));
+  return acts;
+}
 function updateNearby(dt) {
   nearbyTimer += dt;
   const me = myPlayer();
   if (!me) return;
   if (nearbyTimer < 0.1 && !S.working) return;
-  /* 近くの仕事だけ判定して作業ボタンを出す（方向や距離の案内はしない） */
-  let best = null, bestDist = 1e9;
-  for (const { data: job } of S.jobs.values()) {
-    if (!jobAvailable(job)) continue;
-    const d = Math.hypot(job.x - me.avatar.pos.x, job.z - me.avatar.pos.z);
-    if (d < bestDist) { bestDist = d; best = { job, d }; }
-  }
-  nearestJob = (best && best.d <= 3.6 && !S.working) ? best.job : null;
+  /* 近くのアクションだけ判定してボタンを出す（方向や距離の案内はしない） */
+  const acts = (S.working || S.cafe || !S.joined) ? [] : collectActions(me);
+  nearestAction = acts[0] || null;
+  secondAction = acts[1] || null;
   const btn = $('workBtn');
-  const btnKey = nearestJob
-    ? String(nearestJob.id) + ':' + (nearestJob.expiresAt ? Math.ceil((nearestJob.expiresAt - serverNow()) / 10000) : '')
-    : '';
+  const sub = $('subBtn');
+  const keyOf = (a) => a ? `${a.kind}:${a.targetId || (a.job && a.job.id) || ''}:${a.sub || ''}` : '';
+  const btnKey = keyOf(nearestAction) + '|' + keyOf(secondAction);
   if (btnKey !== updateNearby._btnKey) {
-  updateNearby._btnKey = btnKey;
-  if (nearestJob) {
-    btn.querySelector('.wIcon').textContent = jobIcon(nearestJob);
-    btn.querySelector('.wName').textContent = jobLabel(nearestJob);
-    btn.querySelector('.wReward').textContent =
-      `🪙 ${fmt((nearestJob.reward || 0) + (nearestJob.bonus || 0))}コイン` +
-      (nearestJob.expiresAt ? `　⏰${remainText(nearestJob.expiresAt)}` : '');
-    btn.classList.add('show');
-  } else {
-    btn.classList.remove('show');
-  }
+    updateNearby._btnKey = btnKey;
+    if (nearestAction) {
+      btn.querySelector('.wIcon').textContent = nearestAction.icon;
+      btn.querySelector('.wName').textContent = nearestAction.label;
+      btn.querySelector('.wReward').textContent = nearestAction.sub || '';
+      btn.classList.add('show');
+    } else {
+      btn.classList.remove('show');
+    }
+    if (secondAction) {
+      sub.textContent = `${secondAction.icon} ${secondAction.label}`;
+      sub.classList.toggle('crime', !!secondAction.crime);
+      sub.classList.add('show');
+    } else {
+      sub.classList.remove('show');
+    }
   }
   if (nearbyTimer < 0.2) return;
   nearbyTimer = 0;
   drawMinimap();
   reqRenderTimer += 0.2;
   if (openPanel === 'requests' && reqRenderTimer >= 1) { reqRenderTimer = 0; renderPanel(); }
+  if (S.profile && S.profile.jailedUntil && S.profile.jailedUntil > serverNow()) refreshHud();
 }
 
 /* ================================================================
@@ -3250,6 +4088,11 @@ function animate() {
   updateCamera(dt);
   for (const [id, entry] of S.players)
     entry.avatar.update(dt, now, id === String(S.myId));
+  for (const entry of S.npcs.values()) entry.avatar.update(dt, now);
+  if (S.cafe) {
+    const pct = clamp((performance.now() - S.cafe.startedAt) / S.cafe.durationMs * 100, 0, 100);
+    $('cafeFill').style.width = pct + '%';
+  }
   /* 距離カリングは0.3秒ごと: 遠いセル・仕事プロップは描かない */
   if (now - (animate._cullAt || 0) > 300) {
     animate._cullAt = now;
@@ -3263,6 +4106,10 @@ function animate() {
       const expired = job.expiresAt && job.expiresAt < serverNow();
       const far = Math.hypot(job.x - px, job.z - pz) > 85;
       prop.group.visible = !expired && !far;
+    }
+    for (const entry of S.npcs.values()) {
+      entry.avatar.group.visible =
+        Math.hypot(entry.avatar.pos.x - px, entry.avatar.pos.z - pz) <= 90;
     }
     updateLampLights(px, pz);
   }

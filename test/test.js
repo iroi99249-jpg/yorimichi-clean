@@ -21,7 +21,13 @@ function cleanEnv(extra) {
     'CLEAN_WALLET_STORE', 'CLEAN_GAUGE_START', 'CLEAN_START_MATERIALS',
     'CLEAN_DURATION_SCALE', 'CLEAN_SPEED_MULT', 'CLEAN_REQUEST_INTERVAL_MS',
     'CLEAN_REQUEST_RANK', 'CLEAN_TICK_MS', 'CLEAN_MAINTENANCE',
-    'CLEAN_MAINTENANCE_MESSAGE', 'CLEAN_ADMIN_KEY', 'CLEAN_APP_VERSION']) delete env[k];
+    'CLEAN_MAINTENANCE_MESSAGE', 'CLEAN_ADMIN_KEY', 'CLEAN_APP_VERSION',
+    'CLEAN_ROLE_COOLDOWN_MS', 'CLEAN_WANTED_DECAY_MS', 'CLEAN_JAIL_MS_PER_STAR',
+    'CLEAN_JAIL_LABOR_MS', 'CLEAN_NPC_TICK_MS', 'CLEAN_POLICE_NPC_SPEED',
+    'CLEAN_POLICE_NPC', 'CLEAN_POLICE_EVENT_INTERVAL_MS', 'CLEAN_PATROL_INTERVAL_MS',
+    'CLEAN_PICKPOCKET_COOLDOWN_MS', 'CLEAN_RP_FORCE_SUCCESS', 'CLEAN_RP_FORCE_FAIL',
+    'CLEAN_RP_FORCE_WITNESS', 'CLEAN_RP_FORCE_NO_WITNESS',
+    'CLEAN_START_XP', 'CLEAN_START_COINS', 'CLEAN_DELIVERY_RECIPIENT_ID']) delete env[k];
   return { ...env, ...extra };
 }
 async function startServer(port, env) {
@@ -55,6 +61,20 @@ async function call(base, pathname, opts) {
 async function moveTo(base, p, x, z) {
   await sleep(320); // 速度検証を通るだけ待つ（CLEAN_SPEED_MULT前提）
   return call(base, '/api/move', { body: { id: p.id, token: p.token, x, z, ry: 0, moving: true, running: true } });
+}
+async function rpAction(base, p, action, targetId, txId, extra) {
+  const started = await call(base, '/api/rp/start', {
+    body: { id: p.id, token: p.token, action, targetId },
+  });
+  if (started.status !== 200) return { started, done: null };
+  await sleep(Math.ceil((started.data.durationMs || 0) * 0.9) + 40);
+  const done = await call(base, '/api/rp/complete', {
+    body: { id: p.id, token: p.token, action, targetId, txId, ...(extra || {}) },
+  });
+  return { started, done };
+}
+async function rpState(base, p) {
+  return call(base, '/api/rp/state', { body: { id: p.id, token: p.token } });
 }
 async function doJob(base, p, job, txId) {
   await moveTo(base, p, job.x, job.z);
@@ -497,6 +517,334 @@ async function main() {
     check('偽チケットは409', badTicket.status === 409, JSON.stringify(badTicket.data));
   } finally {
     maint.proc.kill();
+  }
+
+
+  // ============ 街RP Phase1+2（成功固定） ============
+  console.log('[rp server]');
+  const rp = await startServer(PORT + 3, cleanEnv({
+    CLEAN_WALLET_STORE: 'memory',
+    CLEAN_DURATION_SCALE: '0.1',
+    CLEAN_SPEED_MULT: '30',
+    CLEAN_TICK_MS: '300',
+    CLEAN_NPC_TICK_MS: '100',
+    CLEAN_ROLE_COOLDOWN_MS: '1000',
+    CLEAN_START_XP: '250',
+    CLEAN_START_COINS: '10000',
+    CLEAN_RP_FORCE_SUCCESS: '1',
+    CLEAN_RP_FORCE_NO_WITNESS: '1',
+    CLEAN_POLICE_EVENT_INTERVAL_MS: '700',
+    CLEAN_DELIVERY_RECIPIENT_ID: 'rec1',
+    CLEAN_JAIL_MS_PER_STAR: '5000',
+    CLEAN_PATROL_INTERVAL_MS: '2500',
+    CLEAN_PICKPOCKET_COOLDOWN_MS: '800',
+    CLEAN_POLICE_NPC: 'off',
+    CLEAN_REQUEST_INTERVAL_MS: '60000',
+  }));
+  try {
+    const base = rp.base;
+    const joinA = await call(base, '/api/join', { body: { name: 'RPあきら' } });
+    const A = joinA.data;
+    const joinB = await call(base, '/api/join', { body: { name: 'RPゆき' } });
+    const B = joinB.data;
+    check('RP: 役職7種・NPC・初期状態',
+      A.catalog.roles.length === 7 && A.npcs.length >= 19
+      && A.profile.role === 'none' && A.profile.wanted === 0
+      && A.balance === 10000 && A.profile.level === 3,
+      JSON.stringify({ roles: A.catalog.roles.length, npcs: A.npcs.length }));
+    check('RP: カタログにカフェメニューとスポット',
+      A.catalog.cafeMenu.length === 5 && !!A.catalog.rpSpots.cafe
+      && A.catalog.rpSpots.recipients.length === 8
+      && A.catalog.rpSpots.burglaryHouses.length === 4);
+
+    // 清掃員ボーナス
+    let r = await call(base, '/api/role/set', { body: { id: A.id, token: A.token, role: 'cleaner' } });
+    check('RP: 清掃員になれる', r.status === 200 && r.data.profile.role === 'cleaner');
+    r = await call(base, '/api/role/set', { body: { id: A.id, token: A.token, role: 'cafe' } });
+    check('RP: 転職クールダウン中は拒否', r.status === 409, JSON.stringify(r.data));
+    const cleanJob = A.jobs.find((j) => !j.isRequest && j.rank === 1
+      && A.catalog.jobTypes.find((t) => t.type === j.type).category === 'clean');
+    const cleanWork = await doJob(base, A, cleanJob, 'rp-job-clean1');
+    check('RP: 清掃員×清掃仕事は報酬+20%・素材+1',
+      cleanWork.done && cleanWork.done.status === 200
+      && cleanWork.done.data.reward === Math.round(cleanJob.reward * 1.2)
+      && cleanWork.done.data.roleBonus > 0
+      && cleanWork.done.data.materials.sparkle >= 2,
+      JSON.stringify(cleanWork.done && cleanWork.done.data));
+
+    // カフェ店員
+    await sleep(1100);
+    r = await call(base, '/api/role/set', { body: { id: A.id, token: A.token, role: 'cafe' } });
+    check('RP: クールダウン後はカフェ店員になれる', r.status === 200 && r.data.profile.role === 'cafe');
+    const cafeWrongRole = await call(base, '/api/rp/start', {
+      body: { id: B.id, token: B.token, action: 'cafe', targetId: 'cafe2' },
+    });
+    check('RP: カフェ店員以外は注文を受けられない', cafeWrongRole.status === 409);
+    await moveTo(base, A, 50, -48.5);
+    const cafeStart = await call(base, '/api/rp/start', {
+      body: { id: A.id, token: A.token, action: 'cafe', targetId: 'cafe1' },
+    });
+    check('RP: カフェ注文を受けられる',
+      cafeStart.status === 200 && cafeStart.data.order.length >= 1,
+      JSON.stringify(cafeStart.data));
+    const cafeEarly = await call(base, '/api/rp/complete', {
+      body: { id: A.id, token: A.token, action: 'cafe', targetId: 'cafe1', txId: 'rp-cafe-1', madeIds: [] },
+    });
+    check('RP: 早すぎるカフェ完了は拒否', cafeEarly.status === 400);
+    await sleep(Math.ceil(cafeStart.data.durationMs * 0.9) + 40);
+    const cafeDone = await call(base, '/api/rp/complete', {
+      body: {
+        id: A.id, token: A.token, action: 'cafe', targetId: 'cafe1', txId: 'rp-cafe-1',
+        madeIds: cafeStart.data.order.map((o) => o.id),
+      },
+    });
+    check('RP: カフェ注文を正確に出すと報酬',
+      cafeDone.status === 200 && cafeDone.data.perfect === true && cafeDone.data.reward > 0,
+      JSON.stringify(cafeDone.data));
+    const cafeDup = await call(base, '/api/rp/complete', {
+      body: { id: A.id, token: A.token, action: 'cafe', targetId: 'cafe1', txId: 'rp-cafe-1', madeIds: [] },
+    });
+    check('RP: カフェ完了のtxId再送は冪等',
+      cafeDup.status === 200 && cafeDup.data.duplicate === true
+      && cafeDup.data.balance === cafeDone.data.balance);
+
+    // 配達員
+    await sleep(1100);
+    await call(base, '/api/role/set', { body: { id: A.id, token: A.token, role: 'delivery' } });
+    const noParcel = await call(base, '/api/rp/complete', {
+      body: { id: A.id, token: A.token, action: 'delivery', txId: 'rp-del-none' },
+    });
+    check('RP: 荷物なしの配達完了は拒否', noParcel.status === 409);
+    await moveTo(base, A, -10, 13);
+    const pickup = await call(base, '/api/rp/start', {
+      body: { id: A.id, token: A.token, action: 'delivery_pickup' },
+    });
+    check('RP: 配達の荷物を受け取れる（宛先は区画名）',
+      pickup.status === 200 && pickup.data.districtName === '住宅街'
+      && pickup.data.delivery.recipientId === 'rec1',
+      JSON.stringify(pickup.data));
+    await moveTo(base, A, -60.2, -49.8);
+    const delivered = await call(base, '/api/rp/complete', {
+      body: { id: A.id, token: A.token, action: 'delivery', txId: 'rp-del-1' },
+    });
+    check('RP: 配達完了で報酬（速さボーナス込み）',
+      delivered.status === 200 && delivered.data.reward >= 25 && delivered.data.reward <= 100,
+      JSON.stringify(delivered.data));
+
+    // 警察: 犯罪不可・巡回給料・事件対応
+    await sleep(1100);
+    const policeSince = Date.now();
+    r = await call(base, '/api/role/set', { body: { id: A.id, token: A.token, role: 'police' } });
+    check('RP: 警察になれる', r.status === 200 && r.data.profile.role === 'police');
+    const balanceBeforePatrol = (await rpState(base, A)).data.balance;
+    await moveTo(base, A, 46.5, -57);
+    const policeRobbery = await call(base, '/api/rp/start', {
+      body: { id: A.id, token: A.token, action: 'robbery', targetId: 'shop1' },
+    });
+    check('RP: 警察在職中は犯罪不可', policeRobbery.status === 409, JSON.stringify(policeRobbery.data));
+    await moveTo(base, A, -55, -55);
+    await moveTo(base, A, 55, -55);
+    await moveTo(base, A, -55, 55);
+    const patrolWait = 3200 - (Date.now() - policeSince);
+    if (patrolWait > 0) await sleep(patrolWait);
+    const afterPatrol = await rpState(base, A);
+    check('RP: 警察の巡回給料（3区画で300）',
+      afterPatrol.data.balance === balanceBeforePatrol + 300,
+      JSON.stringify({ before: balanceBeforePatrol, after: afterPatrol.data.balance }));
+    let event = null;
+    for (let i = 0; i < 30 && !event; i++) {
+      event = (await rpState(base, A)).data.policeEvent;
+      if (!event) await sleep(300);
+    }
+    check('RP: NPC犯罪イベントが発生する', !!event, JSON.stringify(event));
+    await moveTo(base, A, event.x, event.z);
+    const eventWork = await rpAction(base, A, 'police_event', event.id, 'rp-event-1');
+    check('RP: 警察の事件対応で報酬',
+      eventWork.done && eventWork.done.status === 200
+      && eventWork.done.data.reward >= 150 && eventWork.done.data.reward <= 280,
+      JSON.stringify(eventWork.done && eventWork.done.data));
+
+    // 犯罪: 空き巣→闇取引
+    await sleep(1100);
+    await call(base, '/api/role/set', { body: { id: A.id, token: A.token, role: 'none' } });
+    await moveTo(base, A, -64.5, -57);
+    const burg = await rpAction(base, A, 'burglary', 'house1', 'rp-burg-1');
+    check('RP: 空き巣で盗品ゲット（目撃なしで★なし）',
+      burg.done && burg.done.status === 200 && burg.done.data.success === true
+      && burg.done.data.item && burg.done.data.item.value >= 200
+      && burg.done.data.stars === 0,
+      JSON.stringify(burg.done && burg.done.data));
+    await moveTo(base, A, 72, -42);
+    const fence = await rpAction(base, A, 'fence', '', 'rp-fence-1');
+    check('RP: 闇取引で盗品を70%で売却',
+      fence.done && fence.done.status === 200
+      && fence.done.data.reward === Math.round(burg.done.data.item.value * 0.7)
+      && fence.done.data.rp.stolenCount === 0,
+      JSON.stringify(fence.done && fence.done.data));
+
+    // 犯罪: スリ（NPC・プレイヤー・被害者保護）
+    const folk = (await rpState(base, A)).data.npcs.find((n) => n.kind === 'townsfolk');
+    await moveTo(base, A, folk.x, folk.z);
+    const stealNpc = await rpAction(base, A, 'pickpocket', folk.id, 'rp-steal-npc1');
+    check('RP: NPCへのスリ成功で30〜120',
+      stealNpc.done && stealNpc.done.status === 200 && stealNpc.done.data.success === true
+      && stealNpc.done.data.reward >= 30 && stealNpc.done.data.reward <= 120,
+      JSON.stringify(stealNpc.done && stealNpc.done.data));
+    const stealCooldown = await call(base, '/api/rp/start', {
+      body: { id: A.id, token: A.token, action: 'pickpocket', targetId: folk.id },
+    });
+    check('RP: スリのクールダウン中は拒否', stealCooldown.status === 409);
+    await sleep(900);
+    const aPos = (await rpState(base, A)).data.player;
+    await moveTo(base, B, aPos.x, aPos.z);
+    const bBalanceBefore = (await rpState(base, B)).data.balance;
+    const stealPlayer = await rpAction(base, A, 'pickpocket', B.id, 'rp-steal-p1');
+    check('RP: プレイヤーへのスリは上限120以内',
+      stealPlayer.done && stealPlayer.done.status === 200
+      && stealPlayer.done.data.reward >= 1 && stealPlayer.done.data.reward <= 120,
+      JSON.stringify(stealPlayer.done && stealPlayer.done.data));
+    const bBalanceAfter = (await rpState(base, B)).data.balance;
+    check('RP: スリ被害者の残高が減る',
+      bBalanceAfter === bBalanceBefore - stealPlayer.done.data.reward,
+      JSON.stringify({ before: bBalanceBefore, after: bBalanceAfter }));
+    await sleep(900);
+    const stealAgain = await call(base, '/api/rp/start', {
+      body: { id: A.id, token: A.token, action: 'pickpocket', targetId: B.id },
+    });
+    check('RP: 同じ人への再スリは1時間不可（被害者保護）', stealAgain.status === 409);
+    await call(base, '/api/rp/settings', { body: { id: B.id, token: B.token, noSteal: true } });
+    const bState = await rpState(base, B);
+    check('RP: スリ対象外設定を保存できる', bState.data.profile.noSteal === true);
+    await call(base, '/api/rp/settings', { body: { id: A.id, token: A.token, noSteal: true } });
+    const stealBlocked = await call(base, '/api/rp/start', {
+      body: { id: A.id, token: A.token, action: 'pickpocket', targetId: folk.id },
+    });
+    check('RP: スリ対象外設定中は自分もスリ不可', stealBlocked.status === 409);
+    await call(base, '/api/rp/settings', { body: { id: A.id, token: A.token, noSteal: false } });
+    await call(base, '/api/rp/settings', { body: { id: B.id, token: B.token, noSteal: false } });
+
+    // 強盗→指名手配→逮捕→罰金→刑務所→清掃で出所
+    await moveTo(base, A, 46.5, -57);
+    const robbery = await rpAction(base, A, 'robbery', 'shop1', 'rp-rob-1');
+    check('RP: 強盗成功で800〜1600・★+3',
+      robbery.done && robbery.done.status === 200 && robbery.done.data.success === true
+      && robbery.done.data.reward >= 800 && robbery.done.data.reward <= 1600
+      && robbery.done.data.stars === 3,
+      JSON.stringify(robbery.done && robbery.done.data));
+    const aBalanceBeforeArrest = (await rpState(base, A)).data.balance;
+    await call(base, '/api/role/set', { body: { id: B.id, token: B.token, role: 'police' } });
+    await moveTo(base, B, 46.5, -57);
+    const arrest = await rpAction(base, B, 'arrest', A.id, 'rp-arrest-1');
+    check('RP: 警察プレイヤーの逮捕報酬は200+★×150',
+      arrest.done && arrest.done.status === 200 && arrest.done.data.reward === 650
+      && arrest.done.data.fine === 900,
+      JSON.stringify(arrest.done && arrest.done.data));
+    const aJailed = await rpState(base, A);
+    check('RP: 逮捕で罰金★×300・刑務所・★リセット',
+      aJailed.data.rp.jailed === true && aJailed.data.rp.wanted === 0
+      && aJailed.data.balance === aBalanceBeforeArrest - 900
+      && aJailed.data.player.x === 40 && aJailed.data.player.z === 62,
+      JSON.stringify(aJailed.data.rp));
+    const jailedJob = await call(base, '/api/job/start', {
+      body: { id: A.id, token: A.token, jobId: A.jobs[0].id },
+    });
+    check('RP: 収監中は仕事不可', jailedJob.status === 409);
+    const jailedRole = await call(base, '/api/role/set', {
+      body: { id: A.id, token: A.token, role: 'cleaner' },
+    });
+    check('RP: 収監中は転職不可', jailedRole.status === 409);
+    await sleep(320);
+    const escape = await call(base, '/api/move', {
+      body: { id: A.id, token: A.token, x: 0, z: 0, ry: 0, moving: true, running: true },
+    });
+    check('RP: 収監中は刑務所から出られない（移動制限）',
+      Math.hypot(escape.data.x - 40, escape.data.z - 62) <= 6.1,
+      JSON.stringify(escape.data));
+    await moveTo(base, A, 40, 62);
+    const labor = await rpAction(base, A, 'jail_labor', '', 'rp-labor-1');
+    check('RP: 刑務所の清掃作業で刑期短縮・出所',
+      labor.done && labor.done.status === 200 && labor.done.data.remainingMs === 0,
+      JSON.stringify(labor.done && labor.done.data));
+    const aFree = await rpState(base, A);
+    check('RP: 出所後は自由', aFree.data.rp.jailed === false);
+    const arrestInnocent = await call(base, '/api/rp/start', {
+      body: { id: B.id, token: B.token, action: 'arrest', targetId: A.id },
+    });
+    check('RP: 指名手配されていない人は逮捕不可', arrestInnocent.status === 409);
+
+    // 医者は役職だけ
+    await sleep(1100);
+    const doctor = await call(base, '/api/role/set', {
+      body: { id: A.id, token: A.token, role: 'doctor' },
+    });
+    check('RP: 医者は役職として選べる', doctor.status === 200 && doctor.data.profile.role === 'doctor');
+  } finally {
+    rp.proc.kill();
+  }
+
+  // ============ 街RP 犯罪失敗・★減衰・警察NPC逮捕・刑期終了 ============
+  console.log('[rp fail server]');
+  const rpFail = await startServer(PORT + 4, cleanEnv({
+    CLEAN_WALLET_STORE: 'memory',
+    CLEAN_DURATION_SCALE: '0.1',
+    CLEAN_SPEED_MULT: '30',
+    CLEAN_TICK_MS: '300',
+    CLEAN_NPC_TICK_MS: '100',
+    CLEAN_ROLE_COOLDOWN_MS: '100',
+    CLEAN_START_COINS: '10000',
+    CLEAN_RP_FORCE_FAIL: '1',
+    CLEAN_JAIL_MS_PER_STAR: '3000',
+    CLEAN_WANTED_DECAY_MS: '1500',
+    CLEAN_POLICE_NPC_SPEED: '60',
+    CLEAN_POLICE_EVENT_INTERVAL_MS: '60000',
+    CLEAN_REQUEST_INTERVAL_MS: '60000',
+  }));
+  try {
+    const base = rpFail.base;
+    const D = (await call(base, '/api/join', { body: { name: 'RPわる' } })).data;
+    const E = (await call(base, '/api/join', { body: { name: 'RP新人' } })).data;
+    check('RP失敗系: 初期Lv1', D.profile.level === 1 && E.profile.level === 1);
+    await moveTo(base, E, D.player.x, D.player.z);
+    const stealNewbie = await call(base, '/api/rp/start', {
+      body: { id: D.id, token: D.token, action: 'pickpocket', targetId: E.id },
+    });
+    check('RP: Lv3未満はスリ対象外（被害者保護）', stealNewbie.status === 409);
+    await moveTo(base, D, -64.5, -57);
+    const burgFail = await rpAction(base, D, 'burglary', 'house1', 'rpf-burg-1');
+    check('RP: 空き巣失敗＋警報で★+2・盗品なし',
+      burgFail.done && burgFail.done.status === 200 && burgFail.done.data.success === false
+      && burgFail.done.data.stars === 2 && burgFail.done.data.rp.stolenCount === 0,
+      JSON.stringify(burgFail.done && burgFail.done.data));
+    await sleep(3600);
+    const decayed = await rpState(base, D);
+    check('RP: 指名手配★は時間で減衰する', decayed.data.rp.wanted === 0,
+      JSON.stringify(decayed.data.rp));
+    await moveTo(base, D, 46.5, -57);
+    const robFail = await rpAction(base, D, 'robbery', 'shop1', 'rpf-rob-1');
+    check('RP: 強盗失敗でも★+3',
+      robFail.done && robFail.done.status === 200 && robFail.done.data.success === false
+      && robFail.done.data.reward === 0 && robFail.done.data.stars === 3,
+      JSON.stringify(robFail.done && robFail.done.data));
+    let jailedState = null;
+    for (let i = 0; i < 50; i++) {
+      const st = await rpState(base, D);
+      if (st.data.rp.jailed) { jailedState = st.data; break; }
+      await sleep(200);
+    }
+    check('RP: ★3以上で警察NPCに逮捕・罰金900',
+      !!jailedState && jailedState.balance === 9100 && jailedState.rp.wanted === 0,
+      JSON.stringify(jailedState && { balance: jailedState.balance, rp: jailedState.rp }));
+    let freeState = null;
+    for (let i = 0; i < 60; i++) {
+      const st = await rpState(base, D);
+      if (!st.data.rp.jailed) { freeState = st.data; break; }
+      await sleep(250);
+    }
+    check('RP: 刑期（★×1分換算）が終わると出所する',
+      !!freeState && freeState.player.x === 45 && freeState.player.z === 57,
+      JSON.stringify(freeState && freeState.player));
+  } finally {
+    rpFail.proc.kill();
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

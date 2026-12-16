@@ -10,6 +10,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const RP = require('./rp');
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC = path.join(__dirname, 'public');
@@ -22,7 +23,7 @@ const GAUGE_BONUS_COINS = 200;
 const COLORS = ['#55D6F5', '#FF8FAB', '#FFD166', '#8CE99A', '#B197FC', '#FFA94D', '#F1F3F5', '#63E6BE'];
 // デプロイのたびに上げる。開いている古いページは heartbeat / health の
 // version と比べて「アップデートしました。再読み込みしてください」を出す。
-const APP_VERSION = process.env.CLEAN_APP_VERSION || '2026.12.16-2';
+const APP_VERSION = process.env.CLEAN_APP_VERSION || '2026.12.16-3';
 // メンテナンス状態。環境変数で初期ON、管理APIで実行中にON/OFFできる。
 const maintenance = {
   on: /^(1|true|on)$/i.test((process.env.CLEAN_MAINTENANCE || '').trim()),
@@ -40,6 +41,30 @@ function envNum(name, def) {
 const DURATION_SCALE = envNum('CLEAN_DURATION_SCALE', 1);
 const SPEED_MULT = envNum('CLEAN_SPEED_MULT', 1);
 const TICK_MS = envNum('CLEAN_TICK_MS', 5000);
+// RP用の調整環境変数（テストで短縮する。本番では通常未設定）
+const ROLE_COOLDOWN_MS = envNum('CLEAN_ROLE_COOLDOWN_MS', RP.ROLE_CHANGE_COOLDOWN_MS);
+const WANTED_DECAY_MS = envNum('CLEAN_WANTED_DECAY_MS', RP.WANTED.decayMsPerStar);
+const JAIL_MS_PER_STAR = envNum('CLEAN_JAIL_MS_PER_STAR', RP.WANTED.jailMsPerStar);
+const JAIL_LABOR_MS = envNum('CLEAN_JAIL_LABOR_MS', 15000);
+const NPC_TICK_MS = envNum('CLEAN_NPC_TICK_MS', 500);
+const POLICE_NPC_SPEED = envNum('CLEAN_POLICE_NPC_SPEED', 11.5);
+const POLICE_NPC_ON = !/^(0|off|false)$/i.test((process.env.CLEAN_POLICE_NPC || '').trim());
+const POLICE_EVENT_INTERVAL_MS = envNum('CLEAN_POLICE_EVENT_INTERVAL_MS', 0);
+const PATROL_INTERVAL_MS = envNum('CLEAN_PATROL_INTERVAL_MS', RP.POLICE.patrolIntervalMs);
+const PICKPOCKET_COOLDOWN_MS = envNum('CLEAN_PICKPOCKET_COOLDOWN_MS', RP.CRIMES.pickpocket.cooldownMs);
+function rpForceSuccess() { return /^(1|true|on)$/i.test((process.env.CLEAN_RP_FORCE_SUCCESS || '').trim()); }
+function rpForceFail() { return /^(1|true|on)$/i.test((process.env.CLEAN_RP_FORCE_FAIL || '').trim()); }
+function rpRoll(rate) {
+  if (rpForceSuccess()) return true;
+  if (rpForceFail()) return false;
+  return Math.random() < rate;
+}
+function rpWitnessRoll(rate) {
+  if (/^(1|true|on)$/i.test((process.env.CLEAN_RP_FORCE_WITNESS || '').trim())) return true;
+  if (/^(1|true|on)$/i.test((process.env.CLEAN_RP_FORCE_NO_WITNESS || '').trim())) return false;
+  if (rpForceFail()) return true;
+  return Math.random() < rate;
+}
 
 // ================= カタログ =================
 // 区画: 住宅街（北西）・商店街（北東）・公園（南西）・駅前（南東）。北は -z。
@@ -103,7 +128,55 @@ const COSMETICS = [
 ];
 const COSMETIC_MAP = new Map(COSMETICS.map((c) => [c.id, c]));
 
-const CATALOG = { jobTypes: JOB_TYPES, tools: TOOLS, districts: DISTRICTS, cosmetics: COSMETICS };
+// ================= 街RPスポット =================
+// 実物の建物・人物として置く場所（マーカーなし）。クライアントは
+// カタログの rpSpots を使って同じ場所にプロップを建てる。
+const RP_SPOTS = {
+  cafe: { x: 55, z: -45.5, district: 'shopping' },
+  cafeTables: [
+    { id: 'cafe1', x: 50, z: -48.5 }, { id: 'cafe2', x: 53, z: -42.5 },
+    { id: 'cafe3', x: 57, z: -42.5 }, { id: 'cafe4', x: 60, z: -48.5 },
+  ],
+  depot: { x: -10, z: 13 },
+  recipients: [
+    { id: 'rec1', district: 'residential', houseX: -63, houseZ: -47, x: -60.2, z: -49.8, roof: '#C65D4E', color: '#C65D4E' },
+    { id: 'rec2', district: 'residential', houseX: -47, houseZ: -63, x: -49.8, z: -60.2, roof: '#4E6B8A', color: '#4E6B8A' },
+    { id: 'rec3', district: 'shopping', houseX: 40, houseZ: -46, x: 43, z: -48.5, roof: '#FF8FAB', color: '#FF8FAB' },
+    { id: 'rec4', district: 'shopping', houseX: 70, houseZ: -46, x: 67, z: -48.5, roof: '#E8B93E', color: '#E8B93E' },
+    { id: 'rec5', district: 'park', houseX: -63, houseZ: 47, x: -60.2, z: 49.8, roof: '#5C7A4E', color: '#5C7A4E' },
+    { id: 'rec6', district: 'park', houseX: -47, houseZ: 63, x: -49.8, z: 60.2, roof: '#7A5A8C', color: '#7A5A8C' },
+    { id: 'rec7', district: 'station', houseX: 63, houseZ: 47, x: 60.2, z: 49.8, roof: '#FFA94D', color: '#FFA94D' },
+    { id: 'rec8', district: 'station', houseX: 47, houseZ: 63, x: 49.8, z: 60.2, roof: '#2A9D8F', color: '#2A9D8F' },
+  ],
+  burglaryHouses: [
+    { id: 'house1', district: 'residential', houseX: -68, houseZ: -58, x: -64.5, z: -57 },
+    { id: 'house2', district: 'residential', houseX: -58, houseZ: -68, x: -57, z: -64.5 },
+    { id: 'house3', district: 'residential', houseX: -42, houseZ: -58, x: -45.5, z: -57 },
+    { id: 'house4', district: 'residential', houseX: -58, houseZ: -42, x: -57, z: -45.5 },
+  ],
+  robberyShops: [
+    { id: 'shop1', district: 'shopping', houseX: 43, houseZ: -58, x: 46.5, z: -57, sign: '🍞 パン屋' },
+    { id: 'shop2', district: 'shopping', houseX: 55, houseZ: -68, x: 55, z: -64.5, sign: '🍰 ケーキ屋' },
+    { id: 'shop3', district: 'shopping', houseX: 67, houseZ: -58, x: 63.5, z: -57, sign: '🍜 ラーメン' },
+  ],
+  fence: { x: 72, z: -42, district: 'shopping' },
+  jail: { x: 40, z: 62, buildingX: 35, buildingZ: 67, releaseX: 45, releaseZ: 57, district: 'station' },
+};
+const RECIPIENT_MAP = new Map(RP_SPOTS.recipients.map((r) => [r.id, r]));
+const BURGLARY_MAP = new Map(RP_SPOTS.burglaryHouses.map((r) => [r.id, r]));
+const ROBBERY_MAP = new Map(RP_SPOTS.robberyShops.map((r) => [r.id, r]));
+function districtById(id) { return DISTRICTS.find((d) => d.id === id) || DISTRICTS[0]; }
+
+const CATALOG = {
+  jobTypes: JOB_TYPES, tools: TOOLS, districts: DISTRICTS, cosmetics: COSMETICS,
+  roles: RP.ROLES, cafeMenu: RP.CAFE_MENU, rpSpots: RP_SPOTS,
+  crimes: {
+    pickpocket: { label: RP.CRIMES.pickpocket.label, icon: RP.CRIMES.pickpocket.icon },
+    burglary: { label: RP.CRIMES.burglary.label, icon: RP.CRIMES.burglary.icon },
+    robbery: { label: RP.CRIMES.robbery.label, icon: RP.CRIMES.robbery.icon },
+    fence: { label: RP.CRIMES.fence.label, icon: RP.CRIMES.fence.icon },
+  },
+};
 
 // ================= 基本ユーティリティ =================
 function sanitizeText(s, maxLen) {
@@ -293,10 +366,13 @@ function startMaterials() {
   return m ? { screw: Number(m[1]), sparkle: Number(m[2]) } : { screw: 0, sparkle: 0 };
 }
 function defaultProfile(color) {
+  // CLEAN_START_XP はテスト用（新規プロフィールのみ）
+  const startXp = Math.max(0, Math.floor(Number(process.env.CLEAN_START_XP) || 0));
   return {
-    level: 1, xp: 0, totalJobs: 0, totalEarned: 0,
+    level: levelFromXp(startXp), xp: startXp, totalJobs: 0, totalEarned: 0,
     tools: [...INITIAL_TOOLS], materials: startMaterials(),
     color: color || COLORS[0], cosmetics: [], hat: null,
+    ...RP.rpProfileDefaults(),
   };
 }
 function normalizeProfile(raw, color) {
@@ -314,6 +390,7 @@ function normalizeProfile(raw, color) {
   p.cosmetics = Array.isArray(p.cosmetics) ? p.cosmetics.filter((c) => COSMETIC_MAP.has(c)) : [];
   if (!/^#[0-9a-fA-F]{6}$/.test(p.color || '')) p.color = color || COLORS[0];
   if (!['straw', 'cap', 'crown'].includes(p.hat)) p.hat = null;
+  RP.normalizeRpProfile(p); // 旧セーブ互換: RP追加キーはここで吸収
   return p;
 }
 async function loadProfile(accountKey, discordId, color) {
@@ -575,11 +652,17 @@ const clients = new Set(); // {res, playerId}
 const jobs = new Map(); // id -> job（依頼も isRequest:true で含む）
 let gauge = Math.max(0, Math.min(GAUGE_MAX - 1, Math.floor(Number(process.env.CLEAN_GAUGE_START) || 0)));
 
+function isJailed(p) { return !!(p && p.profile && p.profile.jailedUntil > Date.now()); }
+function uniformColor(p) {
+  const role = RP.ROLE_MAP.get(p.profile.role);
+  return (role && role.uniform) || p.color;
+}
 function publicPlayer(p) {
   return {
-    id: p.id, discordId: p.discordId, name: p.name, color: p.color, hat: p.profile.hat,
+    id: p.id, discordId: p.discordId, name: p.name, color: uniformColor(p), hat: p.profile.hat,
     x: p.x, z: p.z, ry: p.ry, moving: p.moving, running: p.running,
     level: p.profile.level,
+    role: p.profile.role, wanted: p.profile.wanted, jailed: isJailed(p),
   };
 }
 function publicJob(j) {
@@ -603,6 +686,286 @@ function broadcast(event, data, exceptId) {
   }
 }
 function feed(text) { broadcast('feed', { text }); }
+
+
+// ================= 街RP: NPC・指名手配・逮捕 =================
+const npcs = new Map(); // id -> npc（街の人・客・住人・買い取り屋・警察NPC・事件）
+const houseCooldowns = new Map(); // burglary houseId -> until
+const shopCooldowns = new Map(); // robbery shopId -> until
+let policeEvent = null; // {id,x,z,district,reward,expiresAt,claimedBy,npcId}
+let nextPoliceEventAt = Date.now() + (POLICE_EVENT_INTERVAL_MS || 60000);
+
+function makeCafeOrder() {
+  const r = Math.random();
+  const n = r < 0.5 ? 1 : r < 0.85 ? 2 : 3;
+  const order = [];
+  for (let i = 0; i < n; i++) order.push(RP.CAFE_MENU[Math.floor(Math.random() * RP.CAFE_MENU.length)].id);
+  return order;
+}
+function publicNpc(n) {
+  return {
+    id: n.id, kind: n.kind, name: n.name, color: n.color,
+    x: Math.round(n.x * 100) / 100, z: Math.round(n.z * 100) / 100,
+    ry: n.ry || 0, moving: !!n.moving, district: n.district || null,
+    recipientId: n.recipientId || null,
+    available: n.kind === 'customer' ? (!n.claimedBy && !n.respawnAt) : true,
+  };
+}
+function npcList() { return [...npcs.values()].map(publicNpc); }
+function broadcastNpcs(list) {
+  broadcast('npc', { npcs: (list || [...npcs.values()]).map(publicNpc) });
+}
+function addNpc(n) { npcs.set(n.id, n); return n; }
+(function initNpcs() {
+  const folkColors = ['#FFD166', '#8CE99A', '#B197FC', '#FF8FAB', '#F1F3F5', '#FFA94D'];
+  const homes = [
+    { x: 0, z: 0, district: null }, { x: -55, z: -55, district: 'residential' },
+    { x: 55, z: -55, district: 'shopping' }, { x: -55, z: 55, district: 'park' },
+    { x: 55, z: 55, district: 'station' }, { x: 0, z: 0, district: null },
+  ];
+  homes.forEach((h, i) => {
+    addNpc({
+      id: 'folk' + (i + 1), kind: 'townsfolk', name: '街の人', color: folkColors[i],
+      x: h.x + (i % 3 - 1) * 6, z: h.z + (i % 2 ? 5 : -5), ry: 0, moving: false,
+      homeX: h.x, homeZ: h.z, district: h.district,
+      targetX: h.x, targetZ: h.z, pauseUntil: Date.now() + i * 1500,
+    });
+  });
+  for (const t of RP_SPOTS.cafeTables) {
+    addNpc({
+      id: t.id, kind: 'customer', name: 'お客さん',
+      color: folkColors[Math.floor(Math.random() * folkColors.length)],
+      x: t.x, z: t.z, ry: Math.atan2(RP_SPOTS.cafe.x - t.x, RP_SPOTS.cafe.z - t.z),
+      moving: false, district: 'shopping', order: makeCafeOrder(),
+      claimedBy: null, claimExpiresAt: 0, respawnAt: 0,
+    });
+  }
+  for (const r of RP_SPOTS.recipients) {
+    addNpc({
+      id: 'npc-' + r.id, kind: 'recipient', name: '住人', color: r.color,
+      x: r.x, z: r.z, ry: Math.atan2(r.houseX - r.x, r.houseZ - r.z) + Math.PI,
+      moving: false, district: r.district, recipientId: r.id,
+    });
+  }
+  addNpc({
+    id: 'fence-buyer', kind: 'fence', name: '買い取り屋', color: '#343A40',
+    x: RP_SPOTS.fence.x, z: RP_SPOTS.fence.z, ry: -0.8, moving: false, district: 'shopping',
+  });
+})();
+
+function rpState(p) {
+  return {
+    role: p.profile.role, wanted: p.profile.wanted,
+    jailed: isJailed(p), jailedUntil: p.profile.jailedUntil || 0,
+    delivery: p.profile.delivery || null,
+    stolenCount: p.profile.stolenItems.length,
+    stolenValue: p.profile.stolenItems.reduce((sum, i) => sum + (i.value || 0), 0),
+    patrolDistricts: p.patrolDistricts ? [...p.patrolDistricts] : [],
+    serverTime: Date.now(),
+  };
+}
+function publicPoliceEvent() {
+  if (!policeEvent) return null;
+  return {
+    id: policeEvent.id, x: policeEvent.x, z: policeEvent.z,
+    district: policeEvent.district, expiresAt: policeEvent.expiresAt,
+    claimedBy: policeEvent.claimedBy,
+  };
+}
+// ★の時間減衰（10分で1）。変わったら保存して全員へ知らせる。
+function refreshWanted(p) {
+  if (!p.profile.wanted) return false;
+  const d = RP.decayWanted(p.profile.wanted, p.profile.wantedUpdatedAt, Date.now(), WANTED_DECAY_MS);
+  if (d.stars === p.profile.wanted) return false;
+  p.profile.wanted = d.stars;
+  p.profile.wantedUpdatedAt = d.updatedAt;
+  saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
+  broadcast('join', { player: publicPlayer(p) });
+  broadcast('rp', { kind: 'wanted', playerId: p.id, stars: d.stars, reason: 'decay' });
+  return true;
+}
+function addStars(p, delta, reason) {
+  refreshWanted(p);
+  const before = p.profile.wanted;
+  p.profile.wanted = RP.addWanted(p.profile.wanted, delta);
+  p.profile.wantedUpdatedAt = Date.now();
+  saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
+  broadcast('join', { player: publicPlayer(p) });
+  broadcast('rp', { kind: 'wanted', playerId: p.id, stars: p.profile.wanted, reason });
+  return p.profile.wanted - before;
+}
+function spawnPoliceNpc(target, nearSpot) {
+  if (!POLICE_NPC_ON) return null;
+  const existing = [...npcs.values()].filter((n) => n.kind === 'police');
+  if (existing.some((n) => n.targetPlayerId === target.id)) return null;
+  if (existing.length >= 3) return null;
+  const spot = nearSpot || { x: RP_SPOTS.jail.releaseX, z: RP_SPOTS.jail.releaseZ };
+  const npc = addNpc({
+    id: 'police-npc-' + crypto.randomBytes(4).toString('hex'),
+    kind: 'police', name: '警察', color: '#4DABF7',
+    x: spot.x, z: spot.z, ry: 0, moving: true, district: null,
+    targetPlayerId: target.id,
+  });
+  broadcastNpcs([npc]);
+  return npc;
+}
+// 逮捕の確定。呼び出し側でロックを取ること（コイン・罰金の競合防止）。
+async function arrestPlayer(target, policePlayer, by) {
+  refreshWanted(target);
+  if (isJailed(target) || target.profile.wanted < 1) return null;
+  const stars = target.profile.wanted;
+  const before = await balanceView(target);
+  const fine = RP.fineFor(stars, before.balance);
+  const jailMs = RP.jailMsFor(stars, JAIL_MS_PER_STAR);
+  const confiscated = target.profile.stolenItems.length;
+  target.profile.stolenItems = [];
+  target.profile.wanted = 0;
+  target.profile.wantedUpdatedAt = Date.now();
+  target.profile.jailedUntil = Date.now() + jailMs;
+  target.profile.crimeStats.jailed += 1;
+  target.profile.delivery = null;
+  target.rpSession = null;
+  target.currentJobId = null;
+  target.x = RP_SPOTS.jail.x; target.z = RP_SPOTS.jail.z;
+  target.moving = false; target.running = false;
+  let reward = 0;
+  if (fine > 0) {
+    await applyCoins(target, -fine, 'fine', `罰金（★${stars}）`,
+      'fine:' + Date.now() + ':' + crypto.randomBytes(4).toString('hex'), null, null);
+  }
+  if (policePlayer) {
+    reward = RP.arrestReward(stars);
+    policePlayer.profile.crimeStats.arrests += 1;
+    policePlayer.profile.totalEarned += reward;
+    policePlayer.profile.xp += 15;
+    policePlayer.profile.level = levelFromXp(policePlayer.profile.xp);
+    await applyCoins(policePlayer, reward, 'arrest', `逮捕（★${stars}）`,
+      'arrest:' + Date.now() + ':' + crypto.randomBytes(4).toString('hex'), null, null);
+    await saveProfile(policePlayer.accountKey, policePlayer.discordId, policePlayer.name, policePlayer.profile).catch(() => {});
+  }
+  await saveProfile(target.accountKey, target.discordId, target.name, target.profile).catch(() => {});
+  // 追っていた警察NPCは引き上げる
+  for (const n of [...npcs.values()]) {
+    if (n.kind === 'police' && n.targetPlayerId === target.id) {
+      npcs.delete(n.id);
+      broadcast('npc', { remove: n.id });
+    }
+  }
+  broadcast('join', { player: publicPlayer(target) });
+  broadcast('rp', {
+    kind: 'arrest', targetId: target.id, policeId: policePlayer ? policePlayer.id : null,
+    by: by || (policePlayer ? 'player' : 'npc'),
+    stars, fine, jailMs, confiscated, reward,
+    x: target.x, z: target.z, jailedUntil: target.profile.jailedUntil,
+  });
+  feed(`🚔 ${target.name} が逮捕されたよ（★${stars}・罰金${fine}コイン）`);
+  return { stars, fine, jailMs, confiscated, reward };
+}
+function releaseFromJail(p) {
+  p.profile.jailedUntil = 0;
+  p.x = RP_SPOTS.jail.releaseX; p.z = RP_SPOTS.jail.releaseZ;
+  p.moving = false; p.running = false;
+  saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
+  broadcast('join', { player: publicPlayer(p) });
+  broadcast('rp', { kind: 'release', playerId: p.id, x: p.x, z: p.z });
+}
+function spawnPoliceEvent() {
+  if (policeEvent) return;
+  const d = DISTRICTS[Math.floor(Math.random() * DISTRICTS.length)];
+  const x = d.x + randInt(-8, 8), z = d.z + randInt(-8, 8);
+  const npc = addNpc({
+    id: 'thief-' + crypto.randomBytes(4).toString('hex'),
+    kind: 'thief', name: '怪しい人', color: '#495057',
+    x, z, ry: Math.random() * 6.28, moving: false, district: d.id,
+  });
+  policeEvent = {
+    id: 'event-' + crypto.randomBytes(4).toString('hex'),
+    x, z, district: d.id, npcId: npc.id,
+    reward: randInt(RP.POLICE.npcEventRewardMin, RP.POLICE.npcEventRewardMax),
+    expiresAt: Date.now() + 150 * 1000, claimedBy: null, claimExpiresAt: 0,
+  };
+  broadcastNpcs([npc]);
+  broadcast('rp', { kind: 'policeEvent', event: publicPoliceEvent() });
+  feed(`🚨 ${d.name}で事件発生！警察の人は駆けつけてね`);
+}
+function clearPoliceEvent() {
+  if (!policeEvent) return;
+  const npc = npcs.get(policeEvent.npcId);
+  if (npc) { npcs.delete(npc.id); broadcast('npc', { remove: npc.id }); }
+  policeEvent = null;
+  nextPoliceEventAt = Date.now()
+    + (POLICE_EVENT_INTERVAL_MS || randInt(210 * 1000, 270 * 1000));
+  broadcast('rp', { kind: 'policeEvent', event: null });
+}
+// NPCの移動・警察NPCの追跡・客の補充・事件の湧き
+let lastNpcTickAt = Date.now();
+function npcTick() {
+  const now = Date.now();
+  const dt = Math.min(2, Math.max(0.05, (now - lastNpcTickAt) / 1000));
+  lastNpcTickAt = now;
+  const moved = [];
+  for (const n of [...npcs.values()]) {
+    if (n.kind === 'townsfolk') {
+      if (now < n.pauseUntil) { if (n.moving) { n.moving = false; moved.push(n); } continue; }
+      const dx = n.targetX - n.x, dz = n.targetZ - n.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 0.6) {
+        n.moving = false;
+        n.pauseUntil = now + randInt(2000, 7000);
+        const a = Math.random() * Math.PI * 2;
+        const r = 4 + Math.random() * 16;
+        n.targetX = Math.max(-104, Math.min(104, n.homeX + Math.cos(a) * r));
+        n.targetZ = Math.max(-104, Math.min(104, n.homeZ + Math.sin(a) * r));
+        moved.push(n);
+      } else {
+        const step = Math.min(dist, 2.4 * dt);
+        n.x += dx / dist * step; n.z += dz / dist * step;
+        n.ry = Math.atan2(dx, dz); n.moving = true;
+        moved.push(n);
+      }
+    } else if (n.kind === 'customer') {
+      if (n.claimedBy && n.claimExpiresAt && now > n.claimExpiresAt) {
+        n.claimedBy = null; n.claimExpiresAt = 0; moved.push(n);
+      }
+      if (n.respawnAt && now >= n.respawnAt) {
+        n.respawnAt = 0; n.order = makeCafeOrder(); moved.push(n);
+      }
+    } else if (n.kind === 'police') {
+      const target = players.get(n.targetPlayerId);
+      if (!target || isJailed(target) || target.profile.wanted < 3) {
+        npcs.delete(n.id);
+        broadcast('npc', { remove: n.id });
+        continue;
+      }
+      const dx = target.x - n.x, dz = target.z - n.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= 2.1) {
+        withAccountLock('__rp_global__', () => arrestPlayer(target, null, 'npc')).catch(() => {});
+        npcs.delete(n.id);
+        broadcast('npc', { remove: n.id });
+        continue;
+      }
+      const step = Math.min(dist, POLICE_NPC_SPEED * dt);
+      n.x += dx / dist * step; n.z += dz / dist * step;
+      n.ry = Math.atan2(dx, dz); n.moving = true;
+      moved.push(n);
+    }
+  }
+  // ★3以上のプレイヤーには警察NPCが向かう
+  for (const p of players.values()) {
+    if (p.profile.wanted >= 3 && !isJailed(p)) spawnPoliceNpc(p);
+  }
+  if (!policeEvent && now >= nextPoliceEventAt) spawnPoliceEvent();
+  if (policeEvent) {
+    if (policeEvent.claimedBy && policeEvent.claimExpiresAt && now > policeEvent.claimExpiresAt) {
+      policeEvent.claimedBy = null; policeEvent.claimExpiresAt = 0;
+      broadcast('rp', { kind: 'policeEvent', event: publicPoliceEvent() });
+    }
+    if (now > policeEvent.expiresAt && !policeEvent.claimedBy) clearPoliceEvent();
+  }
+  if (moved.length) broadcastNpcs(moved);
+}
+setInterval(npcTick, NPC_TICK_MS).unref();
 
 function pickRank() {
   let r = Math.random() * RANK_WEIGHTS.reduce((a, b) => a + b, 0);
@@ -751,6 +1114,13 @@ function removePlayer(id, reason) {
       broadcast('request', { action: 'release', request: publicJob(j) });
     }
   }
+  for (const n of npcs.values()) {
+    if (n.claimedBy === id) { n.claimedBy = null; n.claimExpiresAt = 0; }
+  }
+  if (policeEvent && policeEvent.claimedBy === id) {
+    policeEvent.claimedBy = null; policeEvent.claimExpiresAt = 0;
+    broadcast('rp', { kind: 'policeEvent', event: publicPoliceEvent() });
+  }
   broadcast('leave', { id, name: p.name, reason: reason || 'leave' });
 }
 
@@ -773,7 +1143,23 @@ function tick() {
   }
   refillJobs();
   for (const p of [...players.values()]) {
-    if (now - p.lastSeen > 45000) removePlayer(p.id, 'timeout');
+    if (now - p.lastSeen > 45000) { removePlayer(p.id, 'timeout'); continue; }
+    refreshWanted(p);
+    if (p.profile.jailedUntil && p.profile.jailedUntil <= now) releaseFromJail(p);
+    // 警察の巡回給料: 期間内に3区画以上回っていたら支払う
+    if (p.profile.role === 'police' && !isJailed(p)
+        && p.patrolSince && now - p.patrolSince >= PATROL_INTERVAL_MS
+        && p.patrolDistricts && p.patrolDistricts.size >= 3) {
+      p.patrolDistricts.clear();
+      p.patrolSince = now;
+      p.profile.totalEarned += RP.POLICE.patrolPay;
+      withAccountLock(p.accountKey, async () => {
+        await applyCoins(p, RP.POLICE.patrolPay, 'patrol', '警察の巡回給料',
+          'patrol:' + now + ':' + crypto.randomBytes(4).toString('hex'), null, null);
+        await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
+        broadcast('rp', { kind: 'patrolPay', playerId: p.id, reward: RP.POLICE.patrolPay });
+      }).catch(() => {});
+    }
   }
 }
 setInterval(tick, TICK_MS).unref();
@@ -1012,6 +1398,7 @@ const server = http.createServer(async (req, res) => {
       res.write(`event: init\ndata: ${JSON.stringify({
         players: [...players.values()].map(publicPlayer),
         jobs: jobList(), gauge, requests: requestList(), serverTime: Date.now(),
+        npcs: npcList(), policeEvent: publicPoliceEvent(),
         version: APP_VERSION, maintenance: maintenanceView(),
       })}\n\n`);
       const client = { res, playerId: id };
@@ -1047,6 +1434,20 @@ const server = http.createServer(async (req, res) => {
         const joinColor = /^#[0-9a-fA-F]{6}$/.test(body.color || '') ? body.color : null;
         const profile = await loadProfile(accountKey, discordId, joinColor || COLORS[0]);
         if (joinColor) profile.color = joinColor;
+        // CLEAN_START_COINS はテスト用（ゲストの初期残高のみ）
+        if (!discordId && !mem.guestCoins.has(accountKey)) {
+          const startCoins = Math.max(0, Math.floor(Number(process.env.CLEAN_START_COINS) || 0));
+          if (startCoins) mem.guestCoins.set(accountKey, startCoins);
+        }
+        // 刑期・配達の期限切れ整理、★減衰
+        if (profile.jailedUntil && profile.jailedUntil <= Date.now()) profile.jailedUntil = 0;
+        if (profile.delivery && Date.now() - profile.delivery.startedAt > 10 * 60 * 1000) {
+          profile.delivery = null;
+        }
+        if (profile.wanted) {
+          const d = RP.decayWanted(profile.wanted, profile.wantedUpdatedAt, Date.now(), WANTED_DECAY_MS);
+          profile.wanted = d.stars; profile.wantedUpdatedAt = d.updatedAt;
+        }
         // 同じアカウントの既存プレイヤーは置き換え（位置を引き継ぐ）
         let spawn = null;
         for (const old of [...players.values()]) {
@@ -1057,11 +1458,15 @@ const server = http.createServer(async (req, res) => {
           id: crypto.randomUUID(),
           token: crypto.randomBytes(16).toString('hex'),
           accountKey, discordId, name, color: profile.color, profile,
-          x: spawn ? spawn.x : Math.cos(angle) * 4,
-          z: spawn ? spawn.z : Math.sin(angle) * 4,
+          x: profile.jailedUntil > Date.now() ? RP_SPOTS.jail.x
+            : spawn ? spawn.x : Math.cos(angle) * 4,
+          z: profile.jailedUntil > Date.now() ? RP_SPOTS.jail.z
+            : spawn ? spawn.z : Math.sin(angle) * 4,
           ry: 0, moving: false, running: false,
           lastSeen: Date.now(), lastMoveAt: Date.now(), lastChatAt: 0,
           currentJobId: null, workStartedAt: 0, workDurationMs: 0,
+          rpSession: null, lastPickpocketAt: 0, lastFenceAt: 0, lastJailLaborAt: 0,
+          patrolDistricts: new Set(), patrolSince: Date.now(),
         };
         players.set(p.id, p);
         await saveProfile(accountKey, discordId, name, profile).catch(() => {});
@@ -1072,6 +1477,7 @@ const server = http.createServer(async (req, res) => {
           players: [...players.values()].map(publicPlayer),
           jobs: jobList(), gauge, requests: requestList(),
           profile, ...view, catalog: CATALOG, serverTime: Date.now(),
+          rp: rpState(p), npcs: npcList(), policeEvent: publicPoliceEvent(),
           version: APP_VERSION, maintenance: maintenanceView(),
         });
       }
@@ -1088,7 +1494,9 @@ const server = http.createServer(async (req, res) => {
       if (pathname === '/api/move') {
         const now = Date.now();
         const dt = Math.min(2, Math.max(0, (now - p.lastMoveAt) / 1000));
-        const allowance = MAX_SPEED * SPEED_MULT * dt + 1.5;
+        // 荷物を持っている間は少し遅い（配達の速さボーナスと釣り合い）
+        const speedCap = p.profile.delivery ? 9 : MAX_SPEED;
+        const allowance = speedCap * SPEED_MULT * dt + 1.5;
         let nx = Number(body.x); let nz = Number(body.z);
         if (!Number.isFinite(nx)) nx = p.x;
         if (!Number.isFinite(nz)) nz = p.z;
@@ -1100,8 +1508,20 @@ const server = http.createServer(async (req, res) => {
         }
         const r = Math.hypot(nx, nz);
         if (r > WORLD_RADIUS) { nx *= WORLD_RADIUS / r; nz *= WORLD_RADIUS / r; }
+        // 収監中は刑務所の範囲から出られない
+        if (isJailed(p)) {
+          const jx = nx - RP_SPOTS.jail.x, jz = nz - RP_SPOTS.jail.z;
+          const jd = Math.hypot(jx, jz);
+          if (jd > 6) { nx = RP_SPOTS.jail.x + jx / jd * 6; nz = RP_SPOTS.jail.z + jz / jd * 6; }
+        }
         p.x = Math.round(nx * 100) / 100;
         p.z = Math.round(nz * 100) / 100;
+        // 警察の巡回: 入った区画を記録
+        if (p.profile.role === 'police' && !isJailed(p)) {
+          for (const d of DISTRICTS) {
+            if (Math.hypot(p.x - d.x, p.z - d.z) <= d.radius) p.patrolDistricts.add(d.id);
+          }
+        }
         if (Number.isFinite(Number(body.ry))) p.ry = Number(body.ry);
         p.moving = !!body.moving;
         p.running = !!body.running;
@@ -1119,9 +1539,12 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { ok: true });
       }
       if (pathname === '/api/heartbeat') {
+        refreshWanted(p);
+        if (p.profile.jailedUntil && p.profile.jailedUntil <= Date.now()) releaseFromJail(p);
         return sendJson(res, 200, {
           ok: true, playerIds: [...players.keys()], serverTime: Date.now(),
           version: APP_VERSION, maintenance: maintenanceView(),
+          rp: rpState(p), player: publicPlayer(p),
         });
       }
       if (pathname === '/api/leave') {
@@ -1143,6 +1566,9 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (pathname === '/api/job/start') {
+        if (isJailed(p)) {
+          return sendJson(res, 409, { ok: false, error: '刑務所にいる間は仕事できないよ。清掃作業で刑期を短くしよう' });
+        }
         const job = jobs.get(body.jobId);
         if (!job) return sendJson(res, 404, { ok: false, error: 'その仕事はもうないよ' });
         const t = JOB_TYPE_MAP.get(job.type);
@@ -1228,8 +1654,15 @@ const server = http.createServer(async (req, res) => {
               return { status: 400, data: { ok: false, error: '仕事の場所から離れすぎだよ' } };
             }
           }
-          const reward = job.reward + (job.bonus || 0);
+          const baseReward = job.reward + (job.bonus || 0);
+          const reward = RP.applyRoleBonus(baseReward, p.profile, t);
+          const roleBonus = reward - baseReward;
           const materials = materialDrop(t, job.isRequest);
+          const matPlus = RP.roleJobBonus(p.profile, t).materialPlus;
+          if (matPlus) {
+            if (t.category === 'clean') materials.sparkle += matPlus;
+            else materials.screw += matPlus;
+          }
           const gaugeAfter = gauge + t.gauge;
           const gaugeFull = gaugeAfter >= GAUGE_MAX;
           const before = await balanceView(p);
@@ -1243,7 +1676,7 @@ const server = http.createServer(async (req, res) => {
           newProfile.totalEarned += reward + (gaugeFull ? GAUGE_BONUS_COINS : 0);
           const coinGain = reward + (gaugeFull ? GAUGE_BONUS_COINS : 0);
           const result = {
-            ok: true, reward, xp: t.xp, xpGained: t.xp, totalXp: newProfile.xp,
+            ok: true, reward, roleBonus, xp: t.xp, xpGained: t.xp, totalXp: newProfile.xp,
             level: newProfile.level, levelUp: newProfile.level > p.profile.level,
             gauge: gaugeFull ? 0 : gaugeAfter, gaugeBonus: gaugeFull,
             materials, profile: newProfile,
@@ -1369,6 +1802,485 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, out.status, out.data);
       }
 
+
+      // ================= 街RP: 役職・仕事・犯罪・逮捕 =================
+      const rpErr = (status, error) => sendJson(res, status, { ok: false, error });
+      const distTo = (x, z) => Math.hypot(p.x - x, p.z - z);
+      const rpDur = (sec) => Math.max(300, Math.round(sec * 1000 * DURATION_SCALE));
+      const remainMin = (ms) => Math.max(1, Math.ceil(ms / 60000));
+
+      if (pathname === '/api/role/set') {
+        const role = RP.ROLE_MAP.get(body.role);
+        if (!role) return rpErr(400, 'その役職はないよ');
+        if (isJailed(p)) return rpErr(409, '刑務所にいる間は転職できないよ');
+        refreshWanted(p);
+        if (p.profile.role === role.id) {
+          return sendJson(res, 200, { ok: true, profile: p.profile, player: publicPlayer(p), rp: rpState(p) });
+        }
+        if (role.id === 'police' && p.profile.wanted > 0) {
+          return rpErr(409, '指名手配中は警察になれないよ。★が消えるまで待ってね');
+        }
+        const chk = RP.canChangeRole(p.profile, Date.now(), ROLE_COOLDOWN_MS);
+        if (!chk.ok) {
+          return rpErr(409, `転職はあと${remainMin(chk.remainMs)}分待ってね（クールダウン）`);
+        }
+        p.profile.role = role.id;
+        p.profile.roleChangedAt = Date.now();
+        p.patrolDistricts = new Set();
+        p.patrolSince = Date.now();
+        p.rpSession = null;
+        await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
+        broadcast('join', { player: publicPlayer(p) });
+        return sendJson(res, 200, { ok: true, profile: p.profile, player: publicPlayer(p), rp: rpState(p) });
+      }
+
+      if (pathname === '/api/rp/settings') {
+        p.profile.noSteal = !!body.noSteal;
+        await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
+        return sendJson(res, 200, { ok: true, profile: p.profile, rp: rpState(p) });
+      }
+
+      if (pathname === '/api/rp/state') {
+        refreshWanted(p);
+        if (p.profile.jailedUntil && p.profile.jailedUntil <= Date.now()) releaseFromJail(p);
+        const view = await balanceView(p);
+        return sendJson(res, 200, {
+          ok: true, profile: p.profile, ...view, rp: rpState(p),
+          npcs: npcList(), policeEvent: publicPoliceEvent(), player: publicPlayer(p),
+        });
+      }
+
+      if (pathname === '/api/rp/cancel') {
+        const session = p.rpSession;
+        if (session) {
+          if (session.action === 'cafe') {
+            const npc = npcs.get(session.targetId);
+            if (npc && npc.claimedBy === p.id) {
+              npc.claimedBy = null; npc.claimExpiresAt = 0;
+              broadcastNpcs([npc]);
+            }
+          }
+          if (session.action === 'police_event' && policeEvent
+              && policeEvent.claimedBy === p.id) {
+            policeEvent.claimedBy = null; policeEvent.claimExpiresAt = 0;
+            broadcast('rp', { kind: 'policeEvent', event: publicPoliceEvent() });
+          }
+          p.rpSession = null;
+        }
+        return sendJson(res, 200, { ok: true });
+      }
+
+      if (pathname === '/api/rp/start') {
+        const action = String(body.action || '');
+        const targetId = String(body.targetId || '');
+        refreshWanted(p);
+        if (isJailed(p) && action !== 'jail_labor') {
+          return rpErr(409, '刑務所にいる間はできないよ。清掃作業で刑期を短くしよう');
+        }
+        if (p.rpSession && p.rpSession.expiresAt > Date.now()) {
+          return rpErr(409, 'いまの作業を終えてからにしてね');
+        }
+        p.rpSession = null;
+        const startSession = (durationMs, extra) => {
+          p.rpSession = {
+            action, targetId, startedAt: Date.now(), durationMs,
+            expiresAt: Date.now() + 90 * 1000, ...(extra || {}),
+          };
+          return sendJson(res, 200, { ok: true, action, targetId, durationMs, ...(extra && extra.public ? extra.public : {}) });
+        };
+        const crimeGate = () => {
+          if (p.profile.role === 'police') return '警察の間は犯罪できないよ';
+          return null;
+        };
+
+        if (action === 'cafe') {
+          if (p.profile.role !== 'cafe') return rpErr(409, 'カフェ店員の役職で注文を受けられるよ（🎭役職から変更）');
+          const npc = npcs.get(targetId);
+          if (!npc || npc.kind !== 'customer') return rpErr(404, 'そのお客さんはいないよ');
+          if (npc.respawnAt) return rpErr(409, 'その席は空いているよ。次のお客さんを待ってね');
+          if (npc.claimedBy && npc.claimedBy !== p.id) return rpErr(409, '他の店員が対応中だよ');
+          if (distTo(npc.x, npc.z) > 5.5) return rpErr(400, 'お客さんの近くまで行ってね');
+          npc.claimedBy = p.id;
+          npc.claimExpiresAt = Date.now() + 90 * 1000;
+          broadcastNpcs([npc]);
+          const makeSec = npc.order.reduce((sum, id) => sum + (RP.CAFE_MENU_MAP.get(id) || {}).makeSec || 5, 0);
+          return startSession(rpDur(16 + makeSec), {
+            order: [...npc.order],
+            public: {
+              order: npc.order.map((id) => {
+                const m = RP.CAFE_MENU_MAP.get(id);
+                return { id, label: m.label, icon: m.icon };
+              }),
+              menu: RP.CAFE_MENU,
+            },
+          });
+        }
+        if (action === 'delivery_pickup') {
+          if (p.profile.role !== 'delivery') return rpErr(409, '配達員の役職で荷物を受け取れるよ（🎭役職から変更）');
+          if (p.profile.delivery) return rpErr(409, 'いまの荷物を届けてからにしてね');
+          if (distTo(RP_SPOTS.depot.x, RP_SPOTS.depot.z) > 5.5) return rpErr(400, '配達ステーションの近くまで行ってね');
+          const forced = RECIPIENT_MAP.get(process.env.CLEAN_DELIVERY_RECIPIENT_ID || '');
+          const rec = forced || RP_SPOTS.recipients[Math.floor(Math.random() * RP_SPOTS.recipients.length)];
+          const dist = Math.hypot(rec.x - RP_SPOTS.depot.x, rec.z - RP_SPOTS.depot.z);
+          p.profile.delivery = {
+            recipientId: rec.id, district: rec.district,
+            startedAt: Date.now(), dist: Math.round(dist),
+          };
+          await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
+          return sendJson(res, 200, {
+            ok: true, action, delivery: p.profile.delivery,
+            district: rec.district, districtName: districtById(rec.district).name,
+            rp: rpState(p), profile: p.profile,
+          });
+        }
+        if (action === 'police_event') {
+          if (p.profile.role !== 'police') return rpErr(409, '警察の役職で事件に対応できるよ');
+          if (!policeEvent || policeEvent.id !== targetId) return rpErr(404, 'その事件はもう終わったよ');
+          if (policeEvent.claimedBy && policeEvent.claimedBy !== p.id) return rpErr(409, '他の警察が対応中だよ');
+          if (distTo(policeEvent.x, policeEvent.z) > 5.5) return rpErr(400, '事件現場の近くまで行ってね');
+          policeEvent.claimedBy = p.id;
+          policeEvent.claimExpiresAt = Date.now() + 60 * 1000;
+          broadcast('rp', { kind: 'policeEvent', event: publicPoliceEvent() });
+          return startSession(rpDur(8));
+        }
+        if (action === 'arrest') {
+          if (p.profile.role !== 'police') return rpErr(409, '警察の役職で逮捕できるよ');
+          const target = players.get(targetId);
+          if (!target || target.id === p.id) return rpErr(404, 'その人はいないよ');
+          refreshWanted(target);
+          if (isJailed(target) || target.profile.wanted < 1) return rpErr(409, 'その人は指名手配されていないよ');
+          if (distTo(target.x, target.z) > 4.5) return rpErr(400, '相手の近くまで行ってね');
+          return startSession(rpDur(3.5));
+        }
+        if (action === 'pickpocket') {
+          const gate = crimeGate();
+          if (gate) return rpErr(409, gate);
+          if (p.profile.noSteal) return rpErr(409, 'スリ対象外設定の間はスリできないよ（🎭役職で変更）');
+          if (Date.now() - p.lastPickpocketAt < PICKPOCKET_COOLDOWN_MS) {
+            return rpErr(409, '少し間を置いてね（スリのクールダウン）');
+          }
+          const npc = npcs.get(targetId);
+          const target = players.get(targetId);
+          if (npc && npc.kind === 'townsfolk') {
+            if (distTo(npc.x, npc.z) > 4) return rpErr(400, '相手の近くまで行ってね');
+            return startSession(rpDur(RP.CRIMES.pickpocket.durationSec), { targetKind: 'npc' });
+          }
+          if (target && target.id !== p.id) {
+            if (isJailed(target)) return rpErr(409, 'その人からは取れなかったよ');
+            if (distTo(target.x, target.z) > 4) return rpErr(400, '相手の近くまで行ってね');
+            // 被害者保護: Lv3未満・対象外設定・1時間以内の再スリは不可
+            const last = p.profile.stealCooldowns[target.accountKey] || 0;
+            if (target.profile.level < 3 || target.profile.noSteal
+                || Date.now() - last < RP.CRIMES.pickpocket.victimCooldownMs) {
+              return rpErr(409, 'その人からは取れなかったよ');
+            }
+            const view = await balanceView(target);
+            const cap = RP.pickpocketCap({
+              level: target.profile.level, balance: view.balance, noSteal: target.profile.noSteal,
+            });
+            if (cap < 1) return rpErr(409, '取れそうなものがないよ');
+            return startSession(rpDur(RP.CRIMES.pickpocket.durationSec), { targetKind: 'player' });
+          }
+          return rpErr(404, 'その人はいないよ');
+        }
+        if (action === 'burglary') {
+          const gate = crimeGate();
+          if (gate) return rpErr(409, gate);
+          const house = BURGLARY_MAP.get(targetId);
+          if (!house) return rpErr(404, 'その家はないよ');
+          if (p.profile.stolenItems.length >= 20) return rpErr(409, '盗品を持ちきれないよ。先に売ってね');
+          if (Date.now() - p.profile.lastBurglaryAt < RP.CRIMES.burglary.cooldownMs) {
+            return rpErr(409, `空き巣はあと${remainMin(RP.CRIMES.burglary.cooldownMs - (Date.now() - p.profile.lastBurglaryAt))}分待ってね`);
+          }
+          if ((houseCooldowns.get(house.id) || 0) > Date.now()) {
+            return rpErr(409, 'この家は様子を見られているみたい。別の家か、時間を置いてね');
+          }
+          if (distTo(house.x, house.z) > 5.5) return rpErr(400, '家の玄関の近くまで行ってね');
+          return startSession(rpDur(RP.CRIMES.burglary.durationSec));
+        }
+        if (action === 'robbery') {
+          const gate = crimeGate();
+          if (gate) return rpErr(409, gate);
+          const shop = ROBBERY_MAP.get(targetId);
+          if (!shop) return rpErr(404, 'その店はないよ');
+          if (Date.now() - p.profile.lastRobberyAt < RP.CRIMES.robbery.cooldownMs) {
+            return rpErr(409, `強盗はあと${remainMin(RP.CRIMES.robbery.cooldownMs - (Date.now() - p.profile.lastRobberyAt))}分待ってね`);
+          }
+          if ((shopCooldowns.get(shop.id) || 0) > Date.now()) {
+            return rpErr(409, 'この店は警戒されているみたい。別の店か、時間を置いてね');
+          }
+          if (distTo(shop.x, shop.z) > 5.5) return rpErr(400, '店の入り口の近くまで行ってね');
+          return startSession(rpDur(RP.CRIMES.robbery.durationSec));
+        }
+        if (action === 'fence') {
+          const gate = crimeGate();
+          if (gate) return rpErr(409, gate);
+          if (!p.profile.stolenItems.length) return rpErr(409, '売れる盗品がないよ');
+          if (Date.now() - p.lastFenceAt < RP.CRIMES.fence.cooldownMs) {
+            return rpErr(409, '少し間を置いてね');
+          }
+          if (distTo(RP_SPOTS.fence.x, RP_SPOTS.fence.z) > 5.5) {
+            return rpErr(400, '買い取り屋の近くまで行ってね');
+          }
+          return startSession(rpDur(RP.CRIMES.fence.durationSec));
+        }
+        if (action === 'jail_labor') {
+          if (!isJailed(p)) return rpErr(409, '刑務所にいないよ');
+          if (Date.now() - p.lastJailLaborAt < 20 * 1000) return rpErr(409, '少し休んでからにしてね');
+          if (distTo(RP_SPOTS.jail.x, RP_SPOTS.jail.z) > 7) return rpErr(400, '刑務所の中に戻ってね');
+          return startSession(rpDur(6));
+        }
+        return rpErr(400, 'そのアクションはないよ');
+      }
+
+      if (pathname === '/api/rp/complete') {
+        const action = String(body.action || '');
+        const txId = validTxId(body.txId) || ('rp:' + crypto.randomBytes(8).toString('hex'));
+        const kindMap = {
+          cafe: 'cafe', delivery: 'delivery', police_event: 'police_event',
+          pickpocket: 'pickpocket', burglary: 'burglary', robbery: 'robbery',
+          fence: 'fence', arrest: 'arrest', jail_labor: 'jail_labor',
+        };
+        const kind = kindMap[action];
+        if (!kind) return rpErr(400, 'そのアクションはないよ');
+        const session = p.rpSession;
+        const targetId = String(body.targetId || (session && session.targetId) || '');
+        const fingerprint = 'rp:' + action + ':' + targetId;
+        const lockKey = (action === 'pickpocket' || action === 'arrest')
+          ? '__rp_global__' : p.accountKey;
+        const out = await withAccountLock(lockKey, async () => {
+          const replay = await txReplay(txId, p.accountKey, p.discordId, kind, fingerprint);
+          if (replay && replay.dup) return { status: 200, data: replay.dup };
+          if (replay) return { status: 409, data: { ok: false, error: 'その取引IDはもう使われているよ。もう一度試してね' } };
+          const fail = (status, error, keepSession) => {
+            if (!keepSession) p.rpSession = null;
+            return { status, data: { ok: false, error } };
+          };
+          if (action !== 'delivery') {
+            if (!session || session.action !== action || session.expiresAt <= Date.now()) {
+              return fail(409, '作業中のアクションじゃないよ');
+            }
+            if (Date.now() - session.startedAt < session.durationMs * 0.8) {
+              return fail(400, 'まだ終わってないよ', true);
+            }
+          }
+          const before = await balanceView(p);
+          // 共通の確定処理（コイン・XP・プロフィール・冪等）
+          const finish = async (delta, detail, extra, opts) => {
+            const o = opts || {};
+            if (o.xp) {
+              p.profile.xp += o.xp;
+              p.profile.level = levelFromXp(p.profile.xp);
+              if (o.roleXp) p.profile.roleXp[o.roleXp] = (p.profile.roleXp[o.roleXp] || 0) + o.xp;
+            }
+            if (o.countJob) p.profile.totalJobs += 1;
+            if (delta > 0) p.profile.totalEarned += delta;
+            const result = {
+              ok: true, action, reward: delta, xp: o.xp || 0,
+              success: o.success !== false, message: o.message || '',
+              stars: p.profile.wanted, wanted: p.profile.wanted,
+              profile: p.profile, rp: rpState(p),
+              balance: before.balance + delta,
+              pendingDelta: before.pendingDelta + (p.discordId ? delta : 0),
+              synced: false, txId, ...(extra || {}),
+            };
+            if (delta !== 0 && !o.alreadyPaid) {
+              const inserted = await applyCoins(p, delta, kind, detail, txId, result, fingerprint);
+              if (!inserted) return { status: 409, data: { ok: false, error: 'その取引IDはもう使われているよ。もう一度試してね' } };
+            }
+            txResults.set(txId, { accountKey: p.accountKey, kind, fingerprint, result });
+            p.rpSession = null;
+            await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
+            broadcast('join', { player: publicPlayer(p) });
+            return { status: 200, data: result };
+          };
+
+          if (action === 'cafe') {
+            const npc = npcs.get(session.targetId);
+            if (!npc || npc.kind !== 'customer' || npc.claimedBy !== p.id) {
+              return fail(409, 'そのお客さんはもういないよ');
+            }
+            if (distTo(npc.x, npc.z) > 7) return fail(400, 'お客さんから離れすぎだよ');
+            const madeIds = (Array.isArray(body.madeIds) ? body.madeIds : [])
+              .filter((id) => RP.CAFE_MENU_MAP.has(id)).slice(0, 6);
+            const r = RP.cafeReward(session.order || npc.order, madeIds);
+            npc.claimedBy = null; npc.claimExpiresAt = 0;
+            npc.respawnAt = Date.now() + randInt(20, 40) * 1000;
+            broadcastNpcs([npc]);
+            return finish(r.reward, 'カフェの注文', { perfect: r.perfect, miss: r.miss }, {
+              xp: 8, countJob: true, roleXp: 'cafe',
+              message: r.perfect ? '完璧な注文対応！お客さん大喜び' : '注文を出したよ',
+            });
+          }
+          if (action === 'delivery') {
+            const del = p.profile.delivery;
+            if (!del) return fail(409, '配達中の荷物がないよ');
+            const rec = RECIPIENT_MAP.get(del.recipientId);
+            if (!rec) { p.profile.delivery = null; return fail(409, '宛先が分からなくなったよ'); }
+            if (distTo(rec.x, rec.z) > 4.5) return fail(400, '宛先の人の近くまで行ってね', true);
+            const elapsedSec = (Date.now() - del.startedAt) / 1000;
+            const reward = RP.deliveryReward(del.dist, elapsedSec);
+            p.profile.delivery = null;
+            return finish(reward, '荷物の配達', { elapsedSec: Math.round(elapsedSec) }, {
+              xp: 10, countJob: true, roleXp: 'delivery',
+              message: '荷物を届けたよ！',
+            });
+          }
+          if (action === 'police_event') {
+            if (!policeEvent || policeEvent.id !== session.targetId
+                || policeEvent.claimedBy !== p.id) {
+              return fail(409, 'その事件はもう終わったよ');
+            }
+            if (distTo(policeEvent.x, policeEvent.z) > 7) return fail(400, '事件現場から離れすぎだよ');
+            const reward = policeEvent.reward;
+            clearPoliceEvent();
+            return finish(reward, '事件対応', {}, {
+              xp: 12, countJob: true, roleXp: 'police', message: '事件を制圧したよ！',
+            });
+          }
+          if (action === 'arrest') {
+            const target = players.get(session.targetId);
+            if (!target) return fail(404, 'その人はいないよ');
+            if (distTo(target.x, target.z) > 7) return fail(400, '相手に逃げられた…近くでもう一度逮捕してね');
+            const r = await arrestPlayer(target, p, 'player');
+            if (!r) return fail(409, 'その人は指名手配されていないよ');
+            return finish(r.reward, '逮捕', { ...r, targetName: target.name }, {
+              xp: 0, countJob: true, alreadyPaid: true,
+              message: `${target.name} を逮捕したよ！`,
+            });
+          }
+          if (action === 'pickpocket') {
+            p.lastPickpocketAt = Date.now();
+            p.profile.crimeStats.pickpocket += 1;
+            const success = rpRoll(RP.CRIMES.pickpocket.successRate);
+            if (session.targetKind === 'player') {
+              const target = players.get(session.targetId);
+              if (!target) return fail(404, 'その人はいないよ');
+              if (distTo(target.x, target.z) > 6) return fail(400, '相手から離れすぎだよ');
+              p.profile.stealCooldowns[target.accountKey] = Date.now();
+              // 古いクールダウン記録を掃除
+              for (const k of Object.keys(p.profile.stealCooldowns)) {
+                if (Date.now() - p.profile.stealCooldowns[k] > RP.CRIMES.pickpocket.victimCooldownMs) {
+                  delete p.profile.stealCooldowns[k];
+                }
+              }
+              if (!success) {
+                addStars(p, RP.CRIMES.pickpocket.starsOnFail, 'pickpocket-fail');
+                broadcast('rp', { kind: 'pickpocketVictim', playerId: target.id, success: false, amount: 0 });
+                return finish(0, 'スリ失敗', {}, { success: false, message: 'スリに失敗して気づかれた！★+1' });
+              }
+              const view = await balanceView(target);
+              const cap = RP.pickpocketCap({
+                level: target.profile.level, balance: view.balance, noSteal: target.profile.noSteal,
+              });
+              const gain = Math.min(randInt(RP.CRIMES.pickpocket.gainMin, RP.CRIMES.pickpocket.gainMax), cap);
+              if (gain < 1) return finish(0, 'スリ', {}, { success: false, message: '取れそうなものがなかったよ' });
+              await applyCoins(target, -gain, 'pickpocket_loss', 'スリ被害',
+                'steal-loss:' + txId, null, null);
+              broadcast('rp', { kind: 'pickpocketVictim', playerId: target.id, success: true, amount: gain });
+              const witnessed = rpWitnessRoll(RP.CRIMES.pickpocket.witnessRate);
+              if (witnessed) addStars(p, RP.CRIMES.pickpocket.starsOnWitness, 'pickpocket-witness');
+              return finish(gain, 'スリ', { witnessed }, {
+                xp: 5, message: witnessed ? 'スリ成功…でも目撃された！★+1' : 'スリ成功！気づかれていないみたい',
+              });
+            }
+            const npc = npcs.get(session.targetId);
+            if (!npc) return fail(404, 'その人はいないよ');
+            if (distTo(npc.x, npc.z) > 6) return fail(400, '相手から離れすぎだよ');
+            if (!success) {
+              addStars(p, RP.CRIMES.pickpocket.starsOnFail, 'pickpocket-fail');
+              return finish(0, 'スリ失敗', {}, { success: false, message: 'スリに失敗して気づかれた！★+1' });
+            }
+            const gain = randInt(RP.CRIMES.pickpocket.gainMin, RP.CRIMES.pickpocket.gainMax);
+            const witnessed = rpWitnessRoll(RP.CRIMES.pickpocket.witnessRate);
+            if (witnessed) addStars(p, RP.CRIMES.pickpocket.starsOnWitness, 'pickpocket-witness');
+            return finish(gain, 'スリ', { witnessed }, {
+              xp: 5, message: witnessed ? 'スリ成功…でも目撃された！★+1' : 'スリ成功！気づかれていないみたい',
+            });
+          }
+          if (action === 'burglary') {
+            const house = BURGLARY_MAP.get(session.targetId);
+            if (!house) return fail(404, 'その家はないよ');
+            if (distTo(house.x, house.z) > 7) return fail(400, '家から離れすぎだよ');
+            p.profile.lastBurglaryAt = Date.now();
+            p.profile.crimeStats.burglary += 1;
+            houseCooldowns.set(house.id, Date.now() + RP.CRIMES.burglary.houseCooldownMs);
+            const success = rpRoll(RP.CRIMES.burglary.successRate);
+            const alarm = rpWitnessRoll(RP.CRIMES.burglary.alarmRate);
+            if (alarm) addStars(p, RP.CRIMES.burglary.starsOnAlarm, 'burglary-alarm');
+            if (!success) {
+              return finish(0, '空き巣失敗', { alarm }, {
+                success: false,
+                message: alarm ? '空き巣に失敗して警報が鳴った！★+2' : '空き巣に失敗…何も取れなかった',
+              });
+            }
+            const item = {
+              id: crypto.randomBytes(4).toString('hex'),
+              label: RP.STOLEN_LABELS[Math.floor(Math.random() * RP.STOLEN_LABELS.length)],
+              value: randInt(RP.CRIMES.burglary.gainMin, RP.CRIMES.burglary.gainMax),
+            };
+            p.profile.stolenItems.push(item);
+            return finish(0, '空き巣', { alarm, item }, {
+              xp: 5,
+              message: alarm
+                ? `「${item.label}」を盗んだ…でも警報が鳴った！★+2`
+                : `「${item.label}」を盗んだよ。裏路地の買い取り屋で売ろう`,
+            });
+          }
+          if (action === 'robbery') {
+            const shop = ROBBERY_MAP.get(session.targetId);
+            if (!shop) return fail(404, 'その店はないよ');
+            if (distTo(shop.x, shop.z) > 7) return fail(400, '店から離れすぎだよ');
+            p.profile.lastRobberyAt = Date.now();
+            p.profile.crimeStats.robbery += 1;
+            shopCooldowns.set(shop.id, Date.now() + RP.CRIMES.robbery.shopCooldownMs);
+            const success = rpRoll(RP.CRIMES.robbery.successRate);
+            addStars(p, RP.CRIMES.robbery.stars, 'robbery');
+            spawnPoliceNpc(p, { x: 55, z: -55 });
+            feed(`🚨 ${districtById(shop.district).name}で強盗発生！犯人は指名手配★${p.profile.wanted}`);
+            if (!success) {
+              return finish(0, '強盗失敗', {}, {
+                success: false, message: '強盗に失敗…でも指名手配★+3。警察が来る、逃げて！',
+              });
+            }
+            const gain = randInt(RP.CRIMES.robbery.gainMin, RP.CRIMES.robbery.gainMax);
+            return finish(gain, '強盗', {}, {
+              xp: 5, message: '強盗成功！指名手配★+3。警察が来る、逃げて！',
+            });
+          }
+          if (action === 'fence') {
+            if (distTo(RP_SPOTS.fence.x, RP_SPOTS.fence.z) > 7) return fail(400, '買い取り屋から離れすぎだよ');
+            if (!p.profile.stolenItems.length) return fail(409, '売れる盗品がないよ');
+            p.lastFenceAt = Date.now();
+            const total = p.profile.stolenItems.reduce((sum, i) => sum + (i.value || 0), 0);
+            const count = p.profile.stolenItems.length;
+            p.profile.stolenItems = [];
+            const reward = RP.fenceValue(total);
+            const witnessed = rpWitnessRoll(RP.CRIMES.fence.witnessRate);
+            if (witnessed) addStars(p, RP.CRIMES.fence.starsOnWitness, 'fence-witness');
+            return finish(reward, '闇取引', { witnessed, count, totalValue: total }, {
+              xp: 3,
+              message: witnessed ? '盗品を売った…でも目撃された！★+1' : '盗品を売ったよ',
+            });
+          }
+          if (action === 'jail_labor') {
+            if (!isJailed(p)) return fail(409, '刑務所にいないよ');
+            p.lastJailLaborAt = Date.now();
+            p.profile.jailedUntil -= JAIL_LABOR_MS;
+            const remainingMs = Math.max(0, p.profile.jailedUntil - Date.now());
+            const r = await finish(0, '刑務所の清掃作業', { remainingMs }, {
+              message: remainingMs > 0
+                ? `清掃作業で刑期が短くなったよ（残り約${Math.ceil(remainingMs / 1000)}秒）`
+                : '清掃作業で刑期が終わったよ！',
+            });
+            if (remainingMs <= 0) releaseFromJail(p);
+            return r;
+          }
+          return fail(400, 'そのアクションはないよ');
+        });
+        return sendJson(res, out.status, out.data);
+      }
+
       return sendJson(res, 404, { ok: false, error: 'not found' });
     }
 
@@ -1410,4 +2322,4 @@ const server = http.createServer(async (req, res) => {
 if (require.main === module) {
   server.listen(PORT, () => console.log(`yorimichi-clean listening on http://localhost:${PORT}`));
 }
-module.exports = { server, players, jobs, CATALOG, APP_VERSION, maintenance };
+module.exports = { server, players, jobs, npcs, CATALOG, APP_VERSION, maintenance };
