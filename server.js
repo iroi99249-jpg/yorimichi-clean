@@ -1,13 +1,12 @@
-// よりみちダンジョン - 3Dダンジョン＋パーティゲーム（依存ゼロNode.js >=18）
+// よりみちダーツ - 3Dダーツゲーム（依存ゼロNode.js >=18）
 // 静的配信 + SSEマルチ + POST受信。Discordログイン設定済み環境では
 // ログイン必須（名前はDiscord表示名固定）、未設定環境ではゲスト入室可。
 // コイン残高の正本はDiscord Bot側 economy。ここではTursoに
 // 「確定残高＋未同期台帳」を持ち、Botが /api/coin-sync/* で同期する。
-// 戦闘・ドロップ・換金はすべてサーバー権威。クライアント申告の
-// ダメージやドロップは受け付けない。武器・防具・ランタンの強化は
-// ゲーム内素材のみ（コイン不可）。コインの使い道は衣装・消耗品。
-// 旧「よりみちクリーン」のセーブ（コイン・素材・レベル・衣装・旧RPキー）
-// はそのまま読み込める（state追加キーのみ、旧キーは壊さない）。
+// 着弾・得点・勝敗・報酬はすべてサーバー権威。クライアントは
+// 狙い（aimX,aimY）とパワーだけを送り、着弾はサーバーが再計算する。
+// 旧「よりみちクリーン／ダンジョン」のセーブ（コイン・素材・レベル・
+// 衣装・旧キー）はそのまま読み込める（dartsキーを追加するだけ）。
 // 秘密情報はログ・応答に出さない。
 'use strict';
 const http = require('http');
@@ -17,12 +16,10 @@ const crypto = require('crypto');
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC = path.join(__dirname, 'public');
-const TOWN_RADIUS = 58;
-const MAX_SPEED = 13; // ダッシュ上限 u/s
 const COLORS = ['#55D6F5', '#FF8FAB', '#FFD166', '#8CE99A', '#B197FC', '#FFA94D', '#F1F3F5', '#63E6BE'];
 // デプロイのたびに上げる。開いている古いページは heartbeat / health の
 // version と比べて「アップデートしました。再読み込みしてください」を出す。
-const APP_VERSION = process.env.CLEAN_APP_VERSION || '2026.12.16-dungeon1';
+const APP_VERSION = process.env.CLEAN_APP_VERSION || '2026.12.17-darts1';
 const ADMIN_DISCORD_ID = (process.env.CLEAN_ADMIN_DISCORD_ID || '1113729501692698644').trim();
 const isAdminPlayer = (p) => !!(p && p.discordId && String(p.discordId) === ADMIN_DISCORD_ID);
 // メンテナンス状態。環境変数で初期ON、管理APIで実行中にON/OFFできる。
@@ -34,150 +31,116 @@ function maintenanceView() {
   return { on: maintenance.on, message: maintenance.message || '' };
 }
 
-// テスト・開発用の調整環境変数（本番では通常未設定）
-function envNum(name, def) {
+// テスト・開発用の調整環境変数（本番では通常未設定）。0も有効なものがある。
+function envNumAllowZero(name, def) {
+  if (process.env[name] === undefined || String(process.env[name]).trim() === '') return def;
   const n = Number(process.env[name]);
-  return Number.isFinite(n) && n > 0 ? n : def;
+  return Number.isFinite(n) && n >= 0 ? n : def;
 }
-const SPEED_MULT = envNum('CLEAN_SPEED_MULT', 1);
-const DMG_MULT = envNum('CLEAN_DMG_MULT', 1); // プレイヤー与ダメ倍率（テスト用）
-const ENEMY_DMG_MULT = envNum('CLEAN_ENEMY_DMG_MULT', 1); // 敵与ダメ倍率（テスト用）
-const ENEMY_TICK_MS = envNum('CLEAN_ENEMY_TICK_MS', 250);
-const MAX_FLOOR = 10;
-const PARTY_MAX = 4;
-const GRID_W = 34;
-const GRID_H = 34;
-const TILE = 2.2;
+// 着弾のばらつき上書き（テスト用。0で狙い通り）。未設定なら通常計算。
+const SIGMA_OVERRIDE = (process.env.CLEAN_DARTS_SIGMA === undefined
+  || String(process.env.CLEAN_DARTS_SIGMA).trim() === '')
+  ? null : envNumAllowZero('CLEAN_DARTS_SIGMA', null);
+const CPU_DELAY_MS = envNumAllowZero('CLEAN_CPU_DELAY_MS', 900);
+const THROW_INTERVAL_MS = envNumAllowZero('CLEAN_THROW_INTERVAL_MS',
+  envNumAllowZero('CLEAN_DARTS_THROW_INTERVAL_MS', 400));
+const MATCH_MAX = 4;
+const COUNTUP_ROUNDS = 8;
 
-// ================= カタログ =================
-// 職業: いつでも変更可。skill1/skill2 はサーバー側で効果・CD・MPを検証する。
-const CLASSES = [
+// ================= カタログ（カスタマイズ販売） =================
+// skin=矢の色 / flight=フライト / board=ボードデザイン。
+// default/classic は初期所有（price 0）。他はコインで購入→装備。
+const SKINS = [
+  { id: 'default', name: 'スタンダード', icon: '🎯', price: 0, color: '#55D6F5', desc: '最初から使える水色の矢' },
+  { id: 'sakura', name: 'さくらピンク', icon: '🌸', price: 300, color: '#FF8FAB', desc: 'やさしいピンクの矢' },
+  { id: 'mint', name: 'ミント', icon: '🌿', price: 300, color: '#63E6BE', desc: '爽やかなミントグリーン' },
+  { id: 'sunset', name: 'サンセット', icon: '🌇', price: 800, color: '#FFA94D', desc: '夕焼けオレンジ' },
+  { id: 'violet', name: 'バイオレット', icon: '🔮', price: 1500, color: '#845EF7', desc: '深い紫の矢' },
+  { id: 'gold', name: 'ゴールド', icon: '✨', price: 5000, color: '#FFD166', desc: 'きらめく金の矢' },
+];
+const FLIGHTS = [
+  { id: 'default', name: 'スタンダード', icon: '🪶', price: 0, color: '#EAF6F8', desc: '白い標準フライト' },
+  { id: 'sky', name: 'スカイブルー', icon: '☁️', price: 300, color: '#55D6F5', desc: '空色のフライト' },
+  { id: 'rose', name: 'ローズ', icon: '🌹', price: 600, color: '#FF6B9D', desc: 'バラ色のフライト' },
+  { id: 'lime', name: 'ライム', icon: '🍋', price: 800, color: '#A9E34B', desc: '鮮やかなライム色' },
+  { id: 'midnight', name: 'ミッドナイト', icon: '🌙', price: 2000, color: '#364FC7', desc: '夜空の濃紺フライト' },
+  { id: 'rainbow', name: 'レインボー', icon: '🌈', price: 5000, color: '#FF8FAB', desc: '虹色に輝くフライト' },
+];
+const BOARDS = [
   {
-    id: 'warrior', name: '戦士', icon: '⚔️', color: '#FF8FAB',
-    desc: '前線で敵を引きつける壁役。HPと防御が高く、範囲斬りが得意',
-    hp: 190, atk: 16, range: 3.4, atkCdMs: 650, speed: 8.2,
-    skills: [
-      { id: 'cleave', name: '回転斬り', icon: '🌀', mp: 18, cdMs: 6000, desc: '周囲の敵全員に大ダメージ' },
-      { id: 'taunt', name: '挑発＋鉄壁', icon: '🛡️', mp: 14, cdMs: 12000, desc: '敵の狙いを集め、8秒間ダメージ半減' },
-    ],
+    id: 'classic', name: 'クラシック', icon: '🎯', price: 0, desc: '定番の黒・白・赤・緑',
+    colors: {
+      light: '#E8DCC0', dark: '#1A1A1A', singleLight: '#E8DCC0', singleDark: '#1A1A1A',
+      red: '#C92A2A', green: '#2B8A3E', doubleTripleA: '#C92A2A', doubleTripleB: '#2B8A3E',
+      bull: '#C92A2A', outerBull: '#2B8A3E', ring: '#11151C', background: '#191F29', number: '#EAF6F8',
+    },
   },
   {
-    id: 'mage', name: '魔法使い', icon: '🔮', color: '#B197FC',
-    desc: '遠距離から高火力。HPは低いので立ち位置が大事',
-    hp: 115, atk: 22, range: 13, atkCdMs: 900, speed: 8.0,
-    skills: [
-      { id: 'fireball', name: 'ファイアボール', icon: '🔥', mp: 22, cdMs: 7000, desc: '対象とその周囲を爆発させる' },
-      { id: 'frost', name: 'フロストノヴァ', icon: '❄️', mp: 18, cdMs: 11000, desc: '周囲の敵を凍らせて遅くする' },
-    ],
+    id: 'nexus', name: 'NEXUSブルー', icon: '💠', price: 1000, desc: '水色×濃紺のNEXUSカラー',
+    colors: {
+      light: '#EAF6F8', dark: '#11151C', singleLight: '#EAF6F8', singleDark: '#11151C',
+      red: '#55D6F5', green: '#7778F5', doubleTripleA: '#55D6F5', doubleTripleB: '#7778F5',
+      bull: '#55D6F5', outerBull: '#7778F5', ring: '#0B0F16', background: '#11151C', number: '#EAF6F8',
+    },
   },
   {
-    id: 'healer', name: '回復役', icon: '🌿', color: '#8CE99A',
-    desc: 'パーティの生命線。回復と蘇生で全滅を防ぐ',
-    hp: 135, atk: 13, range: 11, atkCdMs: 850, speed: 8.4,
-    skills: [
-      { id: 'heal', name: 'ヒール', icon: '💚', mp: 20, cdMs: 6000, desc: 'パーティ全員を回復する' },
-      { id: 'revive', name: 'リバイブ', icon: '✨', mp: 35, cdMs: 20000, desc: '倒れた仲間をその場で起こす（いなければ大回復）' },
-    ],
+    id: 'board_sakura', name: 'さくら', icon: '🌸', price: 1500, desc: '桜色と若草色のボード',
+    colors: {
+      light: '#FFF0F3', dark: '#5C3D4E', singleLight: '#FFF0F3', singleDark: '#5C3D4E',
+      red: '#FF8FAB', green: '#8CE99A', doubleTripleA: '#FF8FAB', doubleTripleB: '#8CE99A',
+      bull: '#FF6B9D', outerBull: '#69DB7C', ring: '#3D2C35', background: '#2A1E26', number: '#FFF0F3',
+    },
   },
   {
-    id: 'thief', name: '盗賊', icon: '🗡️', color: '#FFD166',
-    desc: '足が速く会心が高い。宝箱の罠を外し、財宝を多く見つける',
-    hp: 140, atk: 17, range: 3.2, atkCdMs: 480, speed: 9.4,
-    skills: [
-      { id: 'backstab', name: '急所突き', icon: '🎯', mp: 16, cdMs: 7000, desc: '単体に特大ダメージ（会心確定級）' },
-      { id: 'smoke', name: '煙幕', icon: '💨', mp: 14, cdMs: 14000, desc: '6秒間、敵に狙われなくなる' },
-    ],
+    id: 'neon', name: 'ネオン', icon: '🪩', price: 3000, desc: '暗闇に光るネオンカラー',
+    colors: {
+      light: '#212529', dark: '#0B0F16', singleLight: '#212529', singleDark: '#0B0F16',
+      red: '#FF2E88', green: '#00E5A0', doubleTripleA: '#FF2E88', doubleTripleB: '#00E5A0',
+      bull: '#FF2E88', outerBull: '#00E5A0', ring: '#05070B', background: '#05070B', number: '#55D6F5',
+    },
+  },
+  {
+    id: 'board_gold', name: 'ゴールド', icon: '👑', price: 5000, desc: '金と黒の高級ボード',
+    colors: {
+      light: '#F5E7C1', dark: '#1C1A12', singleLight: '#F5E7C1', singleDark: '#1C1A12',
+      red: '#E8B33D', green: '#8A6D2F', doubleTripleA: '#E8B33D', doubleTripleB: '#8A6D2F',
+      bull: '#FFD166', outerBull: '#C9A227', ring: '#100E08', background: '#171410', number: '#FFD166',
+    },
   },
 ];
-const CLASS_MAP = new Map(CLASSES.map((c) => [c.id, c]));
-
-// 敵: kind melee=近接 / ranged=遠距離 / fast=高速 / tank=硬い / boss
-const ENEMY_TYPES = [
-  { id: 'slime', name: 'スライム', icon: '🟢', kind: 'melee', hp: 42, atk: 7, speed: 3.2, range: 2.2, atkCdMs: 1300, xp: 9, color: '#51CF66', scale: 0.9, minFloor: 1 },
-  { id: 'bat', name: 'ダンジョンバット', icon: '🦇', kind: 'fast', hp: 30, atk: 6, speed: 6.4, range: 2.0, atkCdMs: 900, xp: 10, color: '#845EF7', scale: 0.75, minFloor: 1 },
-  { id: 'skeleton', name: 'スケルトン', icon: '💀', kind: 'ranged', hp: 40, atk: 9, speed: 3.6, range: 11, atkCdMs: 2100, xp: 13, color: '#E9ECEF', scale: 1.0, minFloor: 2 },
-  { id: 'goblin', name: 'ゴブリン', icon: '👺', kind: 'melee', hp: 58, atk: 10, speed: 4.6, range: 2.2, atkCdMs: 1100, xp: 14, color: '#94D82D', scale: 0.95, minFloor: 2 },
-  { id: 'ghost', name: 'さまよう霊', icon: '👻', kind: 'ranged', hp: 52, atk: 12, speed: 4.2, range: 10, atkCdMs: 1900, xp: 18, color: '#A5D8FF', scale: 1.0, minFloor: 4 },
-  { id: 'golem', name: 'ストーンゴーレム', icon: '🗿', kind: 'tank', hp: 170, atk: 16, speed: 2.4, range: 2.8, atkCdMs: 1800, xp: 30, color: '#868E96', scale: 1.5, minFloor: 4 },
-  { id: 'darkmage', name: '闇の魔術師', icon: '🧙', kind: 'ranged', hp: 76, atk: 17, speed: 3.8, range: 12, atkCdMs: 2000, xp: 34, color: '#5F3DC4', scale: 1.05, minFloor: 6 },
-  { id: 'knight', name: '亡霊騎士', icon: '♞', kind: 'melee', hp: 150, atk: 20, speed: 4.4, range: 2.6, atkCdMs: 1200, xp: 42, color: '#495057', scale: 1.25, minFloor: 7 },
-  { id: 'boss5', name: '地下の守護者ガルド', icon: '👹', kind: 'boss', hp: 950, atk: 24, speed: 3.4, range: 3.4, atkCdMs: 1500, xp: 260, color: '#E8590C', scale: 2.3, minFloor: 5 },
-  { id: 'boss10', name: '深淵の王ヴェルム', icon: '👑', kind: 'boss', hp: 2100, atk: 34, speed: 3.8, range: 3.8, atkCdMs: 1400, xp: 650, color: '#862E9C', scale: 2.8, minFloor: 10 },
+const CPU_LEVELS = [
+  { level: 1, name: 'よわい', desc: 'はじめての人向け。よく外れる' },
+  { level: 2, name: 'ふつう', desc: 'そこそこ狙ってくる' },
+  { level: 3, name: 'つよい', desc: 'かなり正確。手ごわい相手' },
 ];
-const ENEMY_MAP = new Map(ENEMY_TYPES.map((e) => [e.id, e]));
-
-// 装備強化: 素材のみ（コイン不可）。旧素材 screw/sparkle を引き継ぎ、
-// 深層素材 gem を追加。cost は次レベルへの素材コスト。
-const GEAR = [
-  { id: 'weapon', name: '武器', icon: '⚔️', desc: '攻撃力が上がる', maxLv: 10 },
-  { id: 'armor', name: '防具', icon: '🛡️', desc: '最大HPと防御が上がる', maxLv: 10 },
-  { id: 'lantern', name: 'ランタン', icon: '🏮', desc: 'ダンジョンの明かりが広がり、財宝を見つけやすくなる', maxLv: 10 },
-];
-const GEAR_MAP = new Map(GEAR.map((g) => [g.id, g]));
-function gearCost(nextLv) {
-  return {
-    screw: 6 + nextLv * 9,
-    sparkle: 5 + nextLv * 7,
-    gem: nextLv >= 6 ? (nextLv - 5) * 2 : 0,
-  };
+const CPU_SIGMA = { 1: 0.16, 2: 0.10, 3: 0.055 };
+const CATALOG = { skins: SKINS, flights: FLIGHTS, boards: BOARDS, cpuLevels: CPU_LEVELS };
+// ショップ商品の統合索引: itemId -> {kind, item}
+const SHOP_ITEMS = new Map();
+for (const item of SKINS) SHOP_ITEMS.set(item.id === 'default' ? 'skin:default' : item.id, { kind: 'skin', item });
+for (const item of FLIGHTS) SHOP_ITEMS.set(item.id === 'default' ? 'flight:default' : item.id, { kind: 'flight', item });
+for (const item of BOARDS) SHOP_ITEMS.set(item.id, { kind: 'board', item });
+// skin/flight の default は id が衝突するので、購入・装備では kind 付きでも受ける。
+function findShopItem(itemId, kindHint) {
+  if (typeof itemId !== 'string') return null;
+  if (kindHint && (itemId === 'default' || itemId === 'classic')) {
+    const list = kindHint === 'skin' ? SKINS : kindHint === 'flight' ? FLIGHTS : BOARDS;
+    const item = list.find((i) => i.id === itemId);
+    return item ? { kind: kindHint, item } : null;
+  }
+  const direct = SHOP_ITEMS.get(itemId);
+  if (direct) return direct;
+  // 'skin:default' 形式や、default 単体（skinとして扱う）
+  const m = /^(skin|flight|board):(.+)$/.exec(itemId);
+  if (m) return findShopItem(m[2], m[1]);
+  if (itemId === 'default') return { kind: 'skin', item: SKINS[0] };
+  return null;
 }
-const MATERIALS = [
-  { id: 'screw', name: '鉄のかけら', icon: '🔩' },
-  { id: 'sparkle', name: 'きらめき石', icon: '✨' },
-  { id: 'gem', name: '深層の宝石', icon: '💎' },
-];
-
-// 消耗品: コインで買える（強化ではない）。
-const CONSUMABLES = [
-  { id: 'potion', name: '回復ポーション', icon: '🧪', price: 120, desc: 'HPを45%回復する' },
-  { id: 'elixir', name: 'エリクサー', icon: '🍶', price: 300, desc: 'HPとMPを全回復する' },
-  { id: 'smoke', name: '帰還の煙玉', icon: '🎆', price: 500, desc: 'ダンジョンのどこからでも財宝を持って帰還できる' },
-];
-const CONSUMABLE_MAP = new Map(CONSUMABLES.map((c) => [c.id, c]));
-
-// 衣装・見た目: コインで買える（旧カタログを引き継ぎ＋冒険者風を追加）。
-const COSMETICS = [
-  { id: 'color_mint', name: 'ミントカラー', icon: '🎨', price: 300, desc: '服の色をミントに変える', color: '#63E6BE' },
-  { id: 'color_pink', name: 'さくらピンク', icon: '🌸', price: 300, desc: '服の色をさくらピンクに変える', color: '#FF8FAB' },
-  { id: 'color_gold', name: 'ゴールド', icon: '✨', price: 1500, desc: '服の色をゴールドに変える', color: '#FFD166' },
-  { id: 'color_abyss', name: '深淵パープル', icon: '🌌', price: 2500, desc: '服の色を深淵パープルに変える', color: '#845EF7' },
-  { id: 'hat_straw', name: '麦わら帽子', icon: '👒', price: 600, desc: '麦わら帽子をかぶる', hat: 'straw' },
-  { id: 'hat_cap', name: 'キャップ', icon: '🧢', price: 800, desc: 'キャップをかぶる', hat: 'cap' },
-  { id: 'hat_crown', name: '王冠', icon: '👑', price: 5000, desc: '王冠をかぶる', hat: 'crown' },
-];
-const COSMETIC_MAP = new Map(COSMETICS.map((c) => [c.id, c]));
-
-// レアドロップ／財宝図鑑: 持ち帰ると図鑑に登録され、換金価値も付く。
-const TREASURES = [
-  { id: 'copper_coin', name: '古い銅貨', icon: '🪙', rarity: 'common', value: 40, minFloor: 1 },
-  { id: 'silver_spoon', name: '銀のスプーン', icon: '🥄', rarity: 'common', value: 70, minFloor: 1 },
-  { id: 'amber', name: '琥珀のかけら', icon: '🟠', rarity: 'common', value: 90, minFloor: 1 },
-  { id: 'jade', name: '翡翠の勾玉', icon: '🟢', rarity: 'rare', value: 180, minFloor: 2 },
-  { id: 'pearl', name: '大粒の真珠', icon: '🦪', rarity: 'rare', value: 240, minFloor: 3 },
-  { id: 'gold_chalice', name: '金の聖杯', icon: '🏆', rarity: 'rare', value: 360, minFloor: 4 },
-  { id: 'ruby', name: '真紅のルビー', icon: '♦️', rarity: 'epic', value: 650, minFloor: 5 },
-  { id: 'sapphire', name: '蒼穹のサファイア', icon: '🔷', rarity: 'epic', value: 800, minFloor: 6 },
-  { id: 'moonstone', name: '月長石の首飾り', icon: '🌙', rarity: 'epic', value: 1000, minFloor: 7 },
-  { id: 'dragon_scale', name: '竜の鱗', icon: '🐉', rarity: 'legend', value: 1800, minFloor: 8 },
-  { id: 'star_fragment', name: '星のかけら', icon: '⭐', rarity: 'legend', value: 2600, minFloor: 9 },
-  { id: 'abyss_crown', name: '深淵の王冠', icon: '👑', rarity: 'legend', value: 5000, minFloor: 10 },
-];
-const TREASURE_MAP = new Map(TREASURES.map((t) => [t.id, t]));
-const RARITY_WEIGHT = { common: 55, rare: 28, epic: 12, legend: 5 };
-
-// 拠点の街（縮小版）。入口ポータルは北側。
-const TOWN = {
-  radius: TOWN_RADIUS,
-  entrance: { x: 0, z: -34 },
-  spawn: { x: 0, z: 6 },
-};
-
-const CATALOG = {
-  classes: CLASSES, enemies: ENEMY_TYPES, gear: GEAR, materials: MATERIALS,
-  consumables: CONSUMABLES, cosmetics: COSMETICS, treasures: TREASURES,
-  town: TOWN, maxFloor: MAX_FLOOR, partyMax: PARTY_MAX,
-  gearCosts: Array.from({ length: 10 }, (_, i) => gearCost(i + 1)),
-};
+// 旧衣装ID（旧セーブの cosmetics 保持用。販売はしない）
+const OLD_COSMETIC_IDS = new Set([
+  'color_mint', 'color_pink', 'color_gold', 'color_abyss',
+  'hat_straw', 'hat_cap', 'hat_crown',
+]);
 
 // ================= 基本ユーティリティ =================
 function sanitizeText(s, maxLen) {
@@ -205,7 +168,6 @@ async function fetchWithTimeout(url, options, timeoutMs) {
 function validTxId(v) {
   return (typeof v === 'string' && /^[A-Za-z0-9:_-]{8,80}$/.test(v)) ? v : null;
 }
-function randInt(min, max) { return min + Math.floor(Math.random() * (max - min + 1)); }
 
 // レベル: 累計XPしきい値 60*(n-1)+20*(n-1)^2（Lv2=80, Lv3=200, Lv5=560, Lv7=1080）
 function levelFromXp(xp) {
@@ -347,6 +309,7 @@ function ensureTables(cfg) {
   return tablesReady;
 }
 
+
 // ================= ストア（プロフィール・財布・台帳） =================
 // CLEAN_WALLET_STORE=memory はテスト専用（プロフィールもメモリ）。
 // ログイン未設定環境（ゲスト）もメモリのみで、再起動で消える。
@@ -367,19 +330,40 @@ function startMaterials() {
   return m ? { screw: Number(m[1]), sparkle: Number(m[2]), gem: 0 } : { screw: 0, sparkle: 0, gem: 0 };
 }
 
-// プロフィール: 旧セーブ互換。旧キー（tools/role/wanted等のRP要素）は
-// そのまま保持し、ダンジョン用キーを追加するだけ。コイン・素材・
-// レベル・衣装は引き継ぐ。
-function dungeonDefaults() {
+function dartsDefaults() {
   return {
-    classId: 'warrior',
-    gear: { weapon: 0, armor: 0, lantern: 0 },
-    consumables: { potion: 2, elixir: 0, smoke: 0 },
-    collection: {}, // treasureId -> 個数（持ち帰った分）
-    bestFloor: 0, dungeonRuns: 0, dungeonClears: 0, bossKills: 0,
-    totalBanked: 0, deaths: 0,
+    skin: 'default', flight: 'default', board: 'classic',
+    ownedSkins: ['default'], ownedFlights: ['default'], ownedBoards: ['classic'],
+    bestCountUp: 0, bulls: 0, dartsThrown: 0,
+    wins: 0, losses: 0, games: 0,
+    hatTricks: 0, oneEighties: 0, best501: null,
   };
 }
+function normalizeDarts(raw) {
+  const d = { ...dartsDefaults(), ...(raw && typeof raw === 'object' ? raw : {}) };
+  const owned = (list, catalog, fallback) => {
+    const ids = new Set(catalog.map((i) => i.id));
+    const out = Array.isArray(list) ? [...new Set(list.filter((x) => ids.has(x)))] : [];
+    if (!out.includes(fallback)) out.unshift(fallback);
+    return out;
+  };
+  d.ownedSkins = owned(d.ownedSkins, SKINS, 'default');
+  d.ownedFlights = owned(d.ownedFlights, FLIGHTS, 'default');
+  d.ownedBoards = owned(d.ownedBoards, BOARDS, 'classic');
+  if (!d.ownedSkins.includes(d.skin)) d.skin = 'default';
+  if (!d.ownedFlights.includes(d.flight)) d.flight = 'default';
+  if (!d.ownedBoards.includes(d.board)) d.board = 'classic';
+  for (const k of ['bestCountUp', 'bulls', 'dartsThrown', 'wins', 'losses', 'games', 'hatTricks', 'oneEighties']) {
+    d[k] = Math.max(0, Math.floor(Number(d[k]) || 0));
+  }
+  const b501 = Math.floor(Number(d.best501));
+  d.best501 = Number.isFinite(b501) && b501 > 0 ? b501 : null;
+  return d;
+}
+
+// プロフィール: 旧セーブ互換。旧キー（level/xp/materials/color/cosmetics/
+// hat/totalEarned、ダンジョン・RP要素など）はそのまま保持し、
+// darts キーを追加・補完するだけ。旧キーは壊さない。
 function defaultProfile(color) {
   // CLEAN_START_XP はテスト用（新規プロフィールのみ）
   const startXp = Math.max(0, Math.floor(Number(process.env.CLEAN_START_XP) || 0));
@@ -387,7 +371,13 @@ function defaultProfile(color) {
     level: levelFromXp(startXp), xp: startXp, totalJobs: 0, totalEarned: 0,
     tools: [], materials: startMaterials(),
     color: color || COLORS[0], cosmetics: [], hat: null,
-    ...dungeonDefaults(),
+    // 旧ダンジョン用キー（互換保持。新規はデフォルト値）
+    classId: 'warrior',
+    gear: { weapon: 0, armor: 0, lantern: 0 },
+    consumables: { potion: 2, elixir: 0, smoke: 0 },
+    collection: {}, bestFloor: 0, dungeonRuns: 0, dungeonClears: 0,
+    bossKills: 0, totalBanked: 0, deaths: 0,
+    darts: dartsDefaults(),
   };
 }
 function normalizeProfile(raw, color) {
@@ -403,50 +393,11 @@ function normalizeProfile(raw, color) {
     sparkle: Math.max(0, Math.floor(Number(mat.sparkle) || 0)),
     gem: Math.max(0, Math.floor(Number(mat.gem) || 0)),
   };
-  p.cosmetics = Array.isArray(p.cosmetics) ? p.cosmetics.filter((c) => COSMETIC_MAP.has(c)) : [];
+  p.cosmetics = Array.isArray(p.cosmetics) ? p.cosmetics.filter((c) => OLD_COSMETIC_IDS.has(c)) : [];
   if (!/^#[0-9a-fA-F]{6}$/.test(p.color || '')) p.color = color || COLORS[0];
   if (!['straw', 'cap', 'crown'].includes(p.hat)) p.hat = null;
-  // ダンジョン追加キー（旧セーブには無いのでデフォルトで吸収）
-  if (!CLASS_MAP.has(p.classId)) p.classId = 'warrior';
-  const gear = (p.gear && typeof p.gear === 'object') ? p.gear : {};
-  p.gear = {};
-  for (const g of GEAR) {
-    p.gear[g.id] = Math.max(0, Math.min(g.maxLv, Math.floor(Number(gear[g.id]) || 0)));
-  }
-  const cons = (p.consumables && typeof p.consumables === 'object') ? p.consumables : {};
-  const defCons = dungeonDefaults().consumables;
-  p.consumables = {};
-  for (const c of CONSUMABLES) {
-    p.consumables[c.id] = cons[c.id] === undefined
-      ? defCons[c.id]
-      : Math.max(0, Math.min(99, Math.floor(Number(cons[c.id]) || 0)));
-  }
-  const col = (p.collection && typeof p.collection === 'object') ? p.collection : {};
-  p.collection = {};
-  for (const t of TREASURES) {
-    const n = Math.max(0, Math.floor(Number(col[t.id]) || 0));
-    if (n > 0) p.collection[t.id] = n;
-  }
-  for (const k of ['bestFloor', 'dungeonRuns', 'dungeonClears', 'bossKills', 'totalBanked', 'deaths']) {
-    p[k] = Math.max(0, Math.floor(Number(p[k]) || 0));
-  }
-  p.bestFloor = Math.min(MAX_FLOOR, p.bestFloor);
+  p.darts = normalizeDarts(p.darts);
   return p;
-}
-function classOf(p) { return CLASS_MAP.get(p.profile.classId) || CLASSES[0]; }
-function statsOf(p) {
-  const c = classOf(p);
-  const lv = p.profile.level;
-  const gear = p.profile.gear;
-  return {
-    maxHp: Math.round(c.hp + (lv - 1) * 9 + gear.armor * 14),
-    maxMp: 100,
-    atk: c.atk + (lv - 1) * 2.2 + gear.weapon * 4.5,
-    def: gear.armor * 1.6 + (c.id === 'warrior' ? 3 : 0),
-    range: c.range, atkCdMs: c.atkCdMs, speed: c.speed,
-    crit: c.id === 'thief' ? 0.28 : 0.1,
-    lantern: 13 + gear.lantern * 1.6,
-  };
 }
 async function loadProfile(accountKey, discordId, color) {
   const cfg = authConfig();
@@ -701,62 +652,24 @@ async function applyCoins(player, delta, kind, detail, txId, result, fingerprint
   return true;
 }
 
+
 // ================= ゲーム状態 =================
 const players = new Map(); // id -> player
 const clients = new Set(); // {res, playerId}
-const parties = new Map(); // partyId -> {id, code, leaderKey, members:Set<accountKey>}
-const partyByCode = new Map(); // code -> partyId
-const instances = new Map(); // instanceId -> dungeon instance
-const instanceByAccount = new Map(); // accountKey -> instanceId（切断猶予中も保持）
+const matches = new Map(); // matchId -> match
+const matchByCode = new Map(); // code -> matchId
+const matchByAccount = new Map(); // accountKey -> matchId（lobby/playing のみ）
 
 function playerByAccount(accountKey) {
   for (const p of players.values()) if (p.accountKey === accountKey) return p;
   return null;
 }
-function partyOf(p) {
-  if (!p || !p.partyId) return null;
-  return parties.get(p.partyId) || null;
-}
-function partyView(party) {
-  if (!party) return null;
-  const members = [];
-  for (const key of party.members) {
-    const mp = playerByAccount(key);
-    if (mp) {
-      members.push({
-        id: mp.id, name: mp.name, color: mp.color, classId: mp.profile.classId,
-        level: mp.profile.level, hp: Math.ceil(mp.hp), maxHp: mp.maxHp,
-        zone: mp.zone, floor: mp.floor || 0, downed: !!mp.downed,
-        leader: key === party.leaderKey,
-      });
-    } else {
-      members.push({ id: null, name: '（切断中）', offline: true, leader: key === party.leaderKey });
-    }
-  }
-  const inst = [...instances.values()].find((i) => i.partyId === party.id);
-  return {
-    id: party.id, code: party.code, leaderKey: party.leaderKey,
-    members, max: PARTY_MAX,
-    activeFloor: inst ? inst.floor : 0,
-  };
-}
 function publicPlayer(p) {
   return {
-    id: p.id, discordId: p.discordId, name: p.name, color: p.color,
-    hat: p.profile.hat, x: p.x, z: p.z, ry: p.ry,
-    moving: p.moving, running: p.running,
-    level: p.profile.level, classId: p.profile.classId,
-    hp: Math.ceil(p.hp), maxHp: p.maxHp, mp: Math.floor(p.mp), maxMp: 100,
-    zone: p.zone, floor: p.floor || 0, downed: !!p.downed,
-    partyId: p.partyId || null,
+    id: p.id, key: p.accountKey, discordId: p.discordId,
+    name: p.name, color: p.color,
+    level: p.profile.level, hat: p.profile.hat,
   };
-}
-function visiblePlayers(p) {
-  return [...players.values()]
-    .filter((o) => (p.zone === 'town'
-      ? o.zone === 'town'
-      : o.zone === 'dungeon' && o.instanceId === p.instanceId))
-    .map(publicPlayer);
 }
 function sendTo(playerId, event, data) {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -772,29 +685,6 @@ function broadcast(event, data, exceptId) {
     try { c.res.write(payload); } catch (_) { /* 切断済み */ }
   }
 }
-// 同じ場所（街 or 同じダンジョン）にいる人だけへ
-function broadcastScope(p, event, data, exceptId) {
-  for (const o of players.values()) {
-    if (exceptId && o.id === exceptId) continue;
-    const same = p.zone === 'town'
-      ? o.zone === 'town'
-      : o.zone === 'dungeon' && o.instanceId === p.instanceId;
-    if (same) sendTo(o.id, event, data);
-  }
-}
-function broadcastInstance(inst, event, data) {
-  for (const key of inst.members.keys()) {
-    const mp = playerByAccount(key);
-    if (mp && mp.instanceId === inst.id) sendTo(mp.id, event, data);
-  }
-}
-function broadcastParty(party, event, data) {
-  if (!party) return;
-  for (const key of party.members) {
-    const mp = playerByAccount(key);
-    if (mp) sendTo(mp.id, event, data);
-  }
-}
 function feed(text) { broadcast('feed', { text }); }
 function saveSoon(p) {
   if (p.saveTimer) return;
@@ -805,515 +695,501 @@ function saveSoon(p) {
   if (p.saveTimer.unref) p.saveTimer.unref();
 }
 function gainXp(p, amount) {
-  if (amount <= 0) return false;
+  if (!p || amount <= 0) return false;
   const before = p.profile.level;
   p.profile.xp += Math.round(amount);
   p.profile.level = levelFromXp(p.profile.xp);
-  if (p.profile.level > before) {
-    const st = statsOf(p);
-    p.maxHp = st.maxHp;
-    p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * 0.4));
-    p.mp = 100;
-    broadcastScope(p, 'levelup', { playerId: p.id, name: p.name, level: p.profile.level });
-    sendTo(p.id, 'profile', { profile: p.profile, player: publicPlayer(p) });
-  }
   saveSoon(p);
   return p.profile.level > before;
 }
 
-// ================= ダンジョン生成 =================
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return function () {
-    a |= 0; a = (a + 0x6D2B79F5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-function tileToWorld(tx, ty) {
-  return { x: (tx - GRID_W / 2 + 0.5) * TILE, z: (ty - GRID_H / 2 + 0.5) * TILE };
-}
-function worldToTile(x, z) {
-  return {
-    tx: Math.floor(x / TILE + GRID_W / 2),
-    ty: Math.floor(z / TILE + GRID_H / 2),
-  };
-}
-function generateFloor(floor, seed, partySize) {
-  const rng = mulberry32(seed);
-  const grid = new Uint8Array(GRID_W * GRID_H); // 0=壁 1=床
-  const rooms = [];
-  const wantRooms = 7 + Math.floor(rng() * 3);
-  let guard = 0;
-  while (rooms.length < wantRooms && guard++ < 300) {
-    const w = 4 + Math.floor(rng() * 5);
-    const h = 4 + Math.floor(rng() * 5);
-    const x = 1 + Math.floor(rng() * (GRID_W - w - 2));
-    const y = 1 + Math.floor(rng() * (GRID_H - h - 2));
-    if (rooms.some((r) => x < r.x + r.w + 1 && x + w + 1 > r.x && y < r.y + r.h + 1 && y + h + 1 > r.y)) continue;
-    rooms.push({ x, y, w, h, cx: x + Math.floor(w / 2), cy: y + Math.floor(h / 2) });
-  }
-  for (const r of rooms) {
-    for (let y = r.y; y < r.y + r.h; y++) {
-      for (let x = r.x; x < r.x + r.w; x++) grid[y * GRID_W + x] = 1;
-    }
-  }
-  // 部屋を順につなぐ通路（L字・幅1〜2）
-  const carve = (x, y) => {
-    if (x > 0 && y > 0 && x < GRID_W - 1 && y < GRID_H - 1) grid[y * GRID_W + x] = 1;
-  };
-  const corridor = (a, b) => {
-    let { cx: x, cy: y } = a;
-    const wide = rng() < 0.4;
-    while (x !== b.cx) { carve(x, y); if (wide) carve(x, y + 1); x += Math.sign(b.cx - x); }
-    while (y !== b.cy) { carve(x, y); if (wide) carve(x + 1, y); y += Math.sign(b.cy - y); }
-    carve(x, y);
-  };
-  for (let i = 1; i < rooms.length; i++) corridor(rooms[i - 1], rooms[i]);
-  if (rooms.length > 3) corridor(rooms[rooms.length - 1], rooms[1]); // ループを作る
+// ================= ダーツ得点計算（サーバー権威） =================
+// 座標: ボード中心(0,0)、ダブル外周半径=1、x右・y上。
+// 順序は上(20)から時計回り。半径比は標準ボード（直径340mm基準の比）。
+const BOARD_ORDER = [20, 1, 18, 4, 13, 6, 10, 15, 2, 17, 3, 19, 7, 16, 8, 11, 14, 9, 12, 5];
+const R_INNER_BULL = 0.0374; // 50点
+const R_OUTER_BULL = 0.0935; // 25点
+const R_TRIPLE_IN = 0.606;
+const R_TRIPLE_OUT = 0.653;
+const R_DOUBLE_IN = 0.953;
+const R_DOUBLE_OUT = 1.0;
+const CRICKET_NUMBERS = [20, 19, 18, 17, 16, 15, 25];
 
-  const spawnRoom = rooms[0];
-  let stairRoom = rooms[0];
-  let bestDist = -1;
-  for (const r of rooms) {
-    const d = Math.hypot(r.cx - spawnRoom.cx, r.cy - spawnRoom.cy);
-    if (d > bestDist) { bestDist = d; stairRoom = r; }
-  }
-  const spawn = tileToWorld(spawnRoom.cx, spawnRoom.cy);
-  const stairs = tileToWorld(stairRoom.cx, stairRoom.cy);
-  const portal = tileToWorld(spawnRoom.cx, Math.max(spawnRoom.y, spawnRoom.cy - 2));
-
-  const floorTiles = [];
-  for (let y = 0; y < GRID_H; y++) {
-    for (let x = 0; x < GRID_W; x++) if (grid[y * GRID_W + x]) floorTiles.push({ tx: x, ty: y });
-  }
-  const farTiles = floorTiles.filter((t) => {
-    const wpos = tileToWorld(t.tx, t.ty);
-    return Math.hypot(wpos.x - spawn.x, wpos.z - spawn.z) > 14;
-  });
-  const pickTile = () => farTiles[Math.floor(rng() * farTiles.length)] || floorTiles[0];
-
-  // 宝箱: 部屋の隅寄りに3つ（ボス階は2つ＋ボス撃破ボーナス）
-  const isBoss = floor === 5 || floor === 10;
-  const chests = [];
-  const chestRooms = rooms.filter((r) => r !== spawnRoom);
-  for (let i = 0; i < (isBoss ? 2 : 3) && chestRooms.length; i++) {
-    const r = chestRooms.splice(Math.floor(rng() * chestRooms.length), 1)[0];
-    const pos = tileToWorld(r.x + Math.floor(rng() * r.w), r.y + Math.floor(rng() * r.h));
-    chests.push({ id: 'chest-' + i + '-' + Math.floor(rng() * 1e9), x: pos.x, z: pos.z, opened: false });
-  }
-
-  // 敵: 階層で強さ・種類が増える。上限18体（ラグ対策）。
-  const enemies = [];
-  const hpScale = (1 + (floor - 1) * 0.42) * (1 + 0.35 * Math.max(0, partySize - 1));
-  const atkScale = 1 + (floor - 1) * 0.3;
-  const pool = ENEMY_TYPES.filter((e) => e.kind !== 'boss' && e.minFloor <= floor);
-  const count = Math.min(18, (isBoss ? 6 : 8) + floor);
-  for (let i = 0; i < count; i++) {
-    const t = pool[Math.floor(rng() * pool.length)];
-    const tile = pickTile();
-    const pos = tileToWorld(tile.tx, tile.ty);
-    enemies.push(makeEnemy(t, pos.x, pos.z, floor, hpScale, atkScale, rng));
-  }
-  if (isBoss) {
-    const bossType = ENEMY_MAP.get(floor === 10 ? 'boss10' : 'boss5');
-    enemies.push(makeEnemy(bossType, stairs.x, stairs.z, floor,
-      (1 + 0.45 * Math.max(0, partySize - 1)), 1, rng));
-  }
-
-  const rows = [];
-  for (let y = 0; y < GRID_H; y++) {
-    let row = '';
-    for (let x = 0; x < GRID_W; x++) row += grid[y * GRID_W + x] ? '.' : '#';
-    rows.push(row);
-  }
-  return {
-    floor, seed, grid, rows, rooms, spawn, stairs, portal,
-    chests, enemies, isBoss, bossAlive: isBoss,
+function scoreDart(x, y) {
+  const r = Math.hypot(x, y);
+  const dart = {
+    x: Math.round(x * 10000) / 10000,
+    y: Math.round(y * 10000) / 10000,
+    score: 0, label: 'ミス', number: 0, mult: 0,
   };
-}
-let enemySeq = 0;
-function makeEnemy(t, x, z, floor, hpScale, atkScale, rng) {
-  const hp = Math.round(t.hp * hpScale * (0.9 + (rng ? rng() * 0.2 : 0.1)));
-  return {
-    id: 'e' + (++enemySeq), type: t.id, name: t.name, icon: t.icon, kind: t.kind,
-    x, z, hp, maxHp: hp,
-    atk: t.atk * atkScale, speed: t.speed, range: t.range,
-    atkCdMs: t.atkCdMs, xp: Math.round(t.xp * (1 + (floor - 1) * 0.35)),
-    color: t.color, scale: t.scale, floor,
-    lastAtkAt: 0, slowUntil: 0, tauntKey: null, tauntUntil: 0,
-    dead: false, ry: 0,
-  };
-}
-function publicEnemy(e) {
-  return {
-    id: e.id, type: e.type, name: e.name, icon: e.icon, kind: e.kind,
-    x: Math.round(e.x * 100) / 100, z: Math.round(e.z * 100) / 100,
-    hp: Math.max(0, Math.ceil(e.hp)), maxHp: e.maxHp,
-    color: e.color, scale: e.scale, ry: e.ry,
-  };
-}
-function floorView(inst) {
-  const f = inst.current;
-  return {
-    instanceId: inst.id, floor: inst.floor, seed: f.seed,
-    gridW: GRID_W, gridH: GRID_H, tile: TILE, rows: f.rows,
-    spawn: f.spawn, stairs: f.stairs, portal: f.portal,
-    chests: f.chests.map((c) => ({ id: c.id, x: c.x, z: c.z, opened: c.opened })),
-    enemies: f.enemies.filter((e) => !e.dead).map(publicEnemy),
-    isBoss: f.isBoss, bossAlive: f.bossAlive,
-    startedAt: inst.startedAt,
-  };
-}
-function lootView(member) {
-  if (!member) return { coins: 0, materials: { screw: 0, sparkle: 0, gem: 0 }, treasures: [] };
-  return {
-    coins: member.loot.coins,
-    materials: { ...member.loot.materials },
-    treasures: member.loot.treasures.map((t) => ({ id: t.id, name: t.name, icon: t.icon, rarity: t.rarity, value: t.value })),
-  };
-}
-function emptyLoot() {
-  return { coins: 0, materials: { screw: 0, sparkle: 0, gem: 0 }, treasures: [] };
-}
-function isWalkable(inst, x, z) {
-  const { tx, ty } = worldToTile(x, z);
-  if (tx < 0 || ty < 0 || tx >= GRID_W || ty >= GRID_H) return false;
-  return inst.current.grid[ty * GRID_W + tx] === 1;
-}
-function hasLineOfSight(inst, x1, z1, x2, z2) {
-  const dist = Math.hypot(x2 - x1, z2 - z1);
-  const steps = Math.max(1, Math.ceil(dist / 1.1));
-  for (let i = 1; i < steps; i++) {
-    const t = i / steps;
-    if (!isWalkable(inst, x1 + (x2 - x1) * t, z1 + (z2 - z1) * t)) return false;
+  if (r <= R_INNER_BULL) {
+    return { ...dart, score: 50, label: 'インブル', number: 25, mult: 2 };
   }
-  return true;
+  if (r <= R_OUTER_BULL) {
+    return { ...dart, score: 25, label: 'アウターブル', number: 25, mult: 1 };
+  }
+  if (r > R_DOUBLE_OUT) return dart;
+  // 角度: 上を0度・時計回り正
+  let deg = Math.atan2(x, y) * 180 / Math.PI;
+  if (deg < 0) deg += 360;
+  const idx = Math.floor(((deg + 9) % 360) / 18);
+  const number = BOARD_ORDER[idx];
+  let mult = 1;
+  if (r >= R_TRIPLE_IN && r <= R_TRIPLE_OUT) mult = 3;
+  else if (r >= R_DOUBLE_IN && r <= R_DOUBLE_OUT) mult = 2;
+  const label = mult === 3 ? 'T' + number : mult === 2 ? 'D' + number : String(number);
+  return { ...dart, score: number * mult, label, number, mult };
+}
+// 狙い座標（CPU用）: number/mult から中心座標を作る
+function aimFor(number, mult) {
+  if (number === 25) return { x: 0, y: 0 };
+  const idx = BOARD_ORDER.indexOf(number);
+  const deg = idx * 18 * Math.PI / 180;
+  const r = mult === 3 ? (R_TRIPLE_IN + R_TRIPLE_OUT) / 2
+    : mult === 2 ? (R_DOUBLE_IN + R_DOUBLE_OUT) / 2 : 0.8;
+  return { x: r * Math.sin(deg), y: r * Math.cos(deg) };
+}
+function gauss(sigma) {
+  if (!sigma) return 0;
+  let u = 0;
+  let v = 0;
+  while (u === 0) u = Math.random();
+  while (v === 0) v = Math.random();
+  return sigma * Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+}
+function landing(aimX, aimY, sigma) {
+  return scoreDart(aimX + gauss(sigma), aimY + gauss(sigma));
 }
 
-// ================= ドロップ・報酬（サーバー権威） =================
-// 稼ぎ水準（期待値計算）: 宝箱 平均(18+15*階)コイン×3個＋敵ドロップ＋
-// レア財宝換金で、地下1〜5階（ボス含む）約2,100コイン／周。
-// 1周約25分＋全滅没収リスク込みで時給約4,500〜4,800（既存と同程度）。
-// 地下1〜10階制覇は約7,000コイン／周で深層・ボス分だけ上振れする。
-function rollTreasure(floor, bonusLuck) {
-  const pool = TREASURES.filter((t) => t.minFloor <= floor);
-  if (!pool.length) return null;
-  let total = 0;
-  const weights = pool.map((t) => {
-    let w = RARITY_WEIGHT[t.rarity];
-    if (t.rarity === 'epic' || t.rarity === 'legend') w *= 1 + (bonusLuck || 0);
-    total += w;
-    return w;
-  });
-  let r = Math.random() * total;
-  for (let i = 0; i < pool.length; i++) {
-    r -= weights[i];
-    if (r <= 0) return pool[i];
-  }
-  return pool[0];
+// ================= 試合 =================
+function emptyMarks() {
+  return { '20': 0, '19': 0, '18': 0, '17': 0, '16': 0, '15': 0, '25': 0 };
 }
-function grantLootToMember(member, floor, opts) {
-  // opts: {coinBase, matChance, treasureChance, luck}
-  const loot = member.loot;
-  const coins = Math.max(0, Math.round(opts.coinBase * (0.7 + Math.random() * 0.7)));
-  loot.coins += coins;
-  const mats = { screw: 0, sparkle: 0, gem: 0 };
-  if (Math.random() < opts.matChance) {
-    const n = 1 + Math.floor(Math.random() * (1 + Math.floor(floor / 3)));
-    for (let i = 0; i < n; i++) {
-      const kind = floor >= 6 && Math.random() < 0.18 ? 'gem'
-        : (Math.random() < 0.55 ? 'screw' : 'sparkle');
-      mats[kind]++;
-      loot.materials[kind]++;
-    }
-  }
-  let treasure = null;
-  if (Math.random() < opts.treasureChance) {
-    treasure = rollTreasure(floor, opts.luck || 0);
-    if (treasure) {
-      loot.treasures.push(treasure);
-      loot.coins += treasure.value;
-    }
-  }
-  return { coins, mats, treasure };
+function newMatchPlayer(p) {
+  const d = p.profile.darts;
+  return {
+    key: p.accountKey, discordId: p.discordId, name: p.name, color: p.color,
+    level: p.profile.level, isCpu: false, cpuLevel: 0,
+    remaining: 501, score: 0, points: 0, marks: emptyMarks(),
+    dartsThrown: 0, turnDarts: [], lastTurn: [],
+    skin: d.skin, flight: d.flight, board: d.board,
+    turnStartRemaining: 501, lastThrowAt: 0,
+  };
 }
-function aliveMembers(inst) {
-  const out = [];
-  for (const [key, member] of inst.members) {
-    const mp = playerByAccount(key);
-    if (mp && mp.instanceId === inst.id && !mp.downed && mp.hp > 0) out.push({ key, member, player: mp });
-  }
-  return out;
+function newCpuPlayer(level) {
+  const meta = CPU_LEVELS.find((c) => c.level === level) || CPU_LEVELS[0];
+  return {
+    key: 'cpu:' + level, discordId: null, name: `CPU（${meta.name}）`,
+    color: '#9AAAB8', level: 1, isCpu: true, cpuLevel: level,
+    remaining: 501, score: 0, points: 0, marks: emptyMarks(),
+    dartsThrown: 0, turnDarts: [], lastTurn: [],
+    skin: 'default', flight: 'default', board: 'classic',
+    turnStartRemaining: 501, lastThrowAt: 0,
+  };
 }
-function onEnemyKilled(inst, enemy, killer) {
-  const floor = inst.floor;
-  const isBoss = enemy.kind === 'boss';
-  if (isBoss) inst.current.bossAlive = false;
-  const events = [];
-  for (const { member, player: mp } of aliveMembers(inst)) {
-    const isKiller = killer && mp.id === killer.id;
-    gainXp(mp, enemy.xp * (isKiller ? 1 : 0.7));
-    const luck = (mp.profile.classId === 'thief' ? 0.5 : 0) + mp.profile.gear.lantern * 0.04;
-    let got = null;
-    if (isBoss) {
-      got = grantLootToMember(member, floor, {
-        coinBase: floor === 10 ? 1150 : 550, matChance: 1, treasureChance: 0.7, luck,
-      });
-      mp.profile.bossKills++;
-      saveSoon(mp);
-    } else if (Math.random() < 0.38) {
-      got = grantLootToMember(member, floor, {
-        coinBase: 5 + floor * 3, matChance: 0.55, treasureChance: 0.02, luck,
-      });
-    } else if (Math.random() < 0.35) {
-      got = grantLootToMember(member, floor, {
-        coinBase: 0, matChance: 1, treasureChance: 0, luck,
+function matchPlayerView(mp) {
+  return {
+    key: mp.key, name: mp.name, color: mp.color, level: mp.level,
+    isCpu: mp.isCpu, cpuLevel: mp.cpuLevel,
+    remaining: mp.remaining, score: mp.score, points: mp.points,
+    marks: { ...mp.marks }, dartsThrown: mp.dartsThrown,
+    turnDarts: mp.turnDarts.map((d) => ({ ...d })),
+    lastTurn: mp.lastTurn.map((d) => ({ ...d })),
+    skin: mp.skin, flight: mp.flight, board: mp.board,
+  };
+}
+function currentPlayer(match) {
+  return match.status === 'playing' ? (match.players[match.turnIdx] || null) : null;
+}
+function matchView(match) {
+  if (!match) return null;
+  const cur = currentPlayer(match);
+  return {
+    id: match.id, code: match.code, mode: match.mode, doubleOut: match.doubleOut,
+    status: match.status, hostKey: match.hostKey,
+    turnKey: cur ? cur.key : null,
+    round: match.round,
+    maxRounds: match.mode === 'countup' ? COUNTUP_ROUNDS : null,
+    players: match.players.map(matchPlayerView),
+    winnerKey: match.winnerKey || null,
+    rewards: { ...match.rewards },
+    startedAt: match.startedAt || null,
+    cpuLevel: match.cpuLevel,
+    isSolo: match.players.length === 1 && !match.players[0].isCpu,
+  };
+}
+function activeMatchOf(accountKey) {
+  const id = matchByAccount.get(accountKey);
+  const match = id ? matches.get(id) : null;
+  return match && match.status !== 'finished' ? match : null;
+}
+function broadcastMatch(match, exceptId) {
+  const view = matchView(match);
+  for (const mp of match.players) {
+    if (mp.isCpu) continue;
+    const p = playerByAccount(mp.key);
+    if (p && p.id !== exceptId) sendTo(p.id, 'match', { match: view });
+  }
+}
+function broadcastDart(match, mp, dart, exceptId) {
+  const view = matchView(match);
+  for (const other of match.players) {
+    if (other.isCpu) continue;
+    const p = playerByAccount(other.key);
+    if (p && p.id !== exceptId) {
+      sendTo(p.id, 'dart', {
+        match: view, throwerKey: mp.key, throwerName: mp.name,
+        dart: { ...dart }, cpu: mp.isCpu,
       });
     }
-    if (got && (got.coins > 0 || got.treasure)) {
-      sendTo(mp.id, 'loot', {
-        source: isBoss ? 'boss' : 'enemy', enemyName: enemy.name,
-        coins: got.coins, mats: got.mats,
-        treasure: got.treasure ? { id: got.treasure.id, name: got.treasure.name, icon: got.treasure.icon, rarity: got.treasure.rarity, value: got.treasure.value } : null,
-        loot: lootView(member), profile: mp.profile,
-      });
-    }
-    events.push(mp.id);
-  }
-  broadcastInstance(inst, 'enemyDead', {
-    enemyId: enemy.id, name: enemy.name, icon: enemy.icon, kind: enemy.kind,
-    x: enemy.x, z: enemy.z, bossAlive: inst.current.bossAlive,
-  });
-  if (isBoss) {
-    feed(`👑 ${killer ? killer.name : '冒険者'}たちが地下${floor}階のボス「${enemy.name}」を倒した！`);
   }
 }
-function damagePlayer(inst, p, rawDamage, sourceName) {
-  if (p.downed || p.hp <= 0) return;
-  const st = statsOf(p);
-  let dmg = Math.max(1, rawDamage - st.def);
-  if (p.shieldUntil && p.shieldUntil > Date.now()) dmg *= 0.5;
-  dmg = Math.round(dmg * ENEMY_DMG_MULT * (0.85 + Math.random() * 0.3));
-  p.hp -= dmg;
-  sendTo(p.id, 'hurt', {
-    damage: dmg, hp: Math.max(0, Math.ceil(p.hp)), maxHp: p.maxHp, source: sourceName,
-  });
-  broadcastInstance(inst, 'playerHp', { player: publicPlayer(p) });
-  if (p.hp <= 0) onPlayerDown(inst, p);
+function makeMatchCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let code = '';
+  do {
+    code = Array.from({ length: 6 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
+  } while (matchByCode.has(code));
+  return code;
 }
-function onPlayerDown(inst, p) {
-  p.hp = 0;
-  p.downed = true;
-  p.profile.deaths++;
-  saveSoon(p);
-  const member = inst.members.get(p.accountKey);
-  broadcastInstance(inst, 'playerDown', {
-    player: publicPlayer(p), name: p.name,
-    lootAtRisk: member ? member.loot.coins : 0,
-  });
-  const alive = aliveMembers(inst);
-  if (alive.length === 0) {
-    // 全滅: 持ち帰れなかった財宝・素材は没収。装備と既存コインは残る。
-    const lost = [];
-    for (const [key, m] of inst.members) {
-      const mp = playerByAccount(key);
-      lost.push({ name: mp ? mp.name : '', coins: m.loot.coins, treasures: m.loot.treasures.length });
-      if (mp && mp.instanceId === inst.id) {
-        sendTo(mp.id, 'wipe', { lostCoins: m.loot.coins, lostTreasures: m.loot.treasures.length, floor: inst.floor });
-        respawnToTown(mp);
-      }
-    }
-    destroyInstance(inst);
-  }
-}
-function respawnToTown(p) {
-  p.zone = 'town';
-  p.instanceId = null;
-  p.floor = 0;
-  p.downed = false;
-  p.maxHp = statsOf(p).maxHp;
-  p.hp = p.maxHp;
-  p.mp = 100;
-  p.x = TOWN.spawn.x + (Math.random() * 4 - 2);
-  p.z = TOWN.spawn.z + (Math.random() * 4 - 2);
-  p.shieldUntil = 0;
-  p.smokeUntil = 0;
-  broadcastScope(p, 'join', { player: publicPlayer(p) }, p.id);
-}
-function destroyInstance(inst) {
-  for (const key of inst.members.keys()) {
-    if (instanceByAccount.get(key) === inst.id) instanceByAccount.delete(key);
-  }
-  instances.delete(inst.id);
-  const party = inst.partyId ? parties.get(inst.partyId) : null;
-  if (party) broadcastParty(party, 'party', { party: partyView(party) });
-}
-function startInstance(members, partyId) {
-  // members: player[]
-  const inst = {
-    id: crypto.randomUUID(),
-    partyId: partyId || null,
-    floor: 1,
-    startedAt: Date.now(),
-    members: new Map(), // accountKey -> {loot, joinedAt, lastSeenAt}
-    current: null,
+function createMatch(host, mode, doubleOut, cpuLevel) {
+  const match = {
+    id: crypto.randomUUID(), code: makeMatchCode(),
+    mode, doubleOut: !!doubleOut, cpuLevel,
+    status: 'lobby', hostKey: host.accountKey,
+    players: [newMatchPlayer(host)],
+    turnIdx: 0, round: 1, winnerKey: null, rewards: {},
+    startedAt: null, createdAt: Date.now(),
+    cpuTimer: null, rewarded: false, finishReason: null,
   };
-  inst.current = generateFloor(1, Math.floor(Math.random() * 1e9), members.length);
-  instances.set(inst.id, inst);
-  for (const p of members) {
-    inst.members.set(p.accountKey, { loot: emptyLoot(), joinedAt: Date.now(), lastSeenAt: Date.now() });
-    instanceByAccount.set(p.accountKey, inst.id);
-    enterFloor(p, inst, true);
-    p.profile.dungeonRuns++;
-    p.profile.bestFloor = Math.max(p.profile.bestFloor, 1);
+  if (cpuLevel > 0) match.players.push(newCpuPlayer(cpuLevel));
+  matches.set(match.id, match);
+  matchByCode.set(match.code, match.id);
+  matchByAccount.set(host.accountKey, match.id);
+  host.matchId = match.id;
+  // CPU対戦・カウントアップ単独は即開始、それ以外はロビーで待機
+  if (cpuLevel > 0 || mode === 'countup') startMatch(match);
+  return match;
+}
+function startMatch(match) {
+  match.status = 'playing';
+  match.startedAt = Date.now();
+  match.round = 1;
+  match.turnIdx = 0;
+  for (const mp of match.players) {
+    mp.turnStartRemaining = mp.remaining;
+    mp.turnDarts = [];
+  }
+  broadcastMatch(match);
+  scheduleCpu(match);
+}
+
+// 1ターンの実績（180・ハットトリック）を人間のプロフィールへ
+function recordTurnAchievements(mp) {
+  if (mp.isCpu || !mp.turnDarts.length) return;
+  const p = playerByAccount(mp.key);
+  const apply = (profile) => {
+    const total = mp.turnDarts.reduce((s, d) => s + d.score, 0);
+    if (mp.turnDarts.length === 3 && total === 180) profile.darts.oneEighties++;
+    if (mp.turnDarts.length === 3 && mp.turnDarts.every((d) => d.number === 25)) {
+      profile.darts.hatTricks++;
+    }
+  };
+  if (p) {
+    apply(p.profile);
     saveSoon(p);
+  } else {
+    loadProfile(mp.key, mp.discordId).then((profile) => {
+      apply(profile);
+      return saveProfile(mp.key, mp.discordId, mp.name, profile);
+    }).catch(() => {});
   }
-  return inst;
+  const total = mp.turnDarts.reduce((s, d) => s + d.score, 0);
+  if (mp.turnDarts.length === 3 && total === 180) feed(`🎯 ${mp.name} が180を出した！`);
+  else if (mp.turnDarts.length === 3 && mp.turnDarts.every((d) => d.number === 25)) {
+    feed(`🎩 ${mp.name} がハットトリック！`);
+  }
 }
-function enterFloor(p, inst, fullHeal) {
-  const f = inst.current;
-  p.zone = 'dungeon';
-  p.instanceId = inst.id;
-  p.floor = inst.floor;
-  p.downed = false;
-  p.maxHp = statsOf(p).maxHp;
-  if (fullHeal) { p.hp = p.maxHp; p.mp = 100; }
-  else {
-    p.hp = Math.min(p.maxHp, Math.max(1, p.hp) + Math.round(p.maxHp * 0.15));
-    p.mp = Math.min(100, p.mp + 30);
+function recordDartStats(mp, dart) {
+  if (mp.isCpu) return;
+  const p = playerByAccount(mp.key);
+  const apply = (profile) => {
+    profile.darts.dartsThrown++;
+    if (dart.number === 25) profile.darts.bulls++;
+  };
+  if (p) {
+    apply(p.profile);
+    saveSoon(p);
+  } else {
+    loadProfile(mp.key, mp.discordId).then((profile) => {
+      apply(profile);
+      return saveProfile(mp.key, mp.discordId, mp.name, profile);
+    }).catch(() => {});
   }
-  const idx = [...inst.members.keys()].indexOf(p.accountKey);
-  p.x = f.spawn.x + (idx % 2) * 1.6 - 0.8;
-  p.z = f.spawn.z + Math.floor(idx / 2) * 1.6 - 0.8;
-  if (!isWalkable(inst, p.x, p.z)) { p.x = f.spawn.x; p.z = f.spawn.z; }
-  p.lastMoveAt = Date.now();
-}
-function descendInstance(inst) {
-  inst.floor++;
-  inst.current = generateFloor(inst.floor, Math.floor(Math.random() * 1e9), inst.members.size);
-  for (const key of inst.members.keys()) {
-    const mp = playerByAccount(key);
-    if (!mp || mp.instanceId !== inst.id) continue;
-    const wasDowned = mp.downed;
-    enterFloor(mp, inst, false);
-    if (wasDowned) mp.hp = Math.round(mp.maxHp * 0.3);
-    mp.profile.bestFloor = Math.max(mp.profile.bestFloor, inst.floor);
-    saveSoon(mp);
-    sendTo(mp.id, 'floor', {
-      dungeon: floorView(inst), player: publicPlayer(mp),
-      players: visiblePlayers(mp), profile: mp.profile,
-      loot: lootView(inst.members.get(key)),
-    });
-  }
-  const party = inst.partyId ? parties.get(inst.partyId) : null;
-  if (party) broadcastParty(party, 'party', { party: partyView(party) });
 }
 
-// ================= 敵AI（サーバー権威） =================
-function enemyTick() {
-  const now = Date.now();
-  for (const inst of [...instances.values()]) {
-    const alive = aliveMembers(inst);
-    // 誰もいない（全員切断）インスタンスは5分で破棄＝財宝没収
-    const anyOnline = [...inst.members.keys()].some((k) => {
-      const mp = playerByAccount(k);
-      return mp && mp.instanceId === inst.id;
-    });
-    if (!anyOnline) {
-      if (!inst.emptySince) inst.emptySince = now;
-      if (now - inst.emptySince > 5 * 60 * 1000) destroyInstance(inst);
-      continue;
+// ターン終了: turnDarts を lastTurn へ移し、次の人へ回す。
+// カウントアップで全員8ラウンド終わったら試合終了（finishMatchを呼ぶ）。
+async function endTurn(match, mp) {
+  recordTurnAchievements(mp);
+  mp.lastTurn = mp.turnDarts;
+  mp.turnDarts = [];
+  match.turnIdx++;
+  if (match.turnIdx >= match.players.length) {
+    match.turnIdx = 0;
+    match.round++;
+    if (match.mode === 'countup' && match.round > COUNTUP_ROUNDS) {
+      match.round = COUNTUP_ROUNDS;
+      const winner = [...match.players].sort((a, b) => b.score - a.score)[0];
+      await finishMatch(match, winner ? winner.key : null, 'complete');
+      return;
     }
-    inst.emptySince = 0;
-    // MP自然回復
-    for (const { player: mp } of alive) {
-      mp.mp = Math.min(100, mp.mp + 1.6);
+  }
+  const next = match.players[match.turnIdx];
+  if (next) next.turnStartRemaining = next.remaining;
+  scheduleCpu(match);
+}
+
+// 1投を試合へ適用する。戻り値: {bust, finished}
+async function applyDart(match, mp, dart) {
+  mp.turnDarts.push(dart);
+  mp.dartsThrown++;
+  recordDartStats(mp, dart);
+
+  if (match.mode === '501') {
+    const next = mp.remaining - dart.score;
+    const isDouble = dart.mult === 2; // ダブル環・インブル
+    const bust = next < 0 || next === 1 || (next === 0 && match.doubleOut && !isDouble);
+    if (bust) {
+      mp.remaining = mp.turnStartRemaining;
+      await endTurn(match, mp);
+      return { bust: true, finished: match.status === 'finished' };
     }
-    let moved = false;
-    for (const e of inst.current.enemies) {
-      if (e.dead || alive.length === 0) continue;
-      // ターゲット: 挑発優先、煙幕中は狙わない、それ以外は最寄り
-      let target = null;
-      if (e.tauntKey && e.tauntUntil > now) {
-        const tp = playerByAccount(e.tauntKey);
-        if (tp && tp.instanceId === inst.id && !tp.downed) target = tp;
+    mp.remaining = next;
+    if (next === 0) {
+      recordTurnAchievements(mp);
+      mp.lastTurn = mp.turnDarts;
+      mp.turnDarts = [];
+      await finishMatch(match, mp.key, 'complete');
+      return { bust: false, finished: true };
+    }
+  } else if (match.mode === 'cricket') {
+    if (CRICKET_NUMBERS.includes(dart.number)) {
+      const key = String(dart.number);
+      const before = mp.marks[key];
+      const added = dart.mult; // シングル1/ダブル2/トリプル3、アウターブル1/インブル2
+      const excess = Math.max(0, before + added - 3);
+      const opponentOpen = match.players.some((o) => o !== mp && o.marks[key] < 3);
+      if (excess > 0 && opponentOpen) mp.points += excess * dart.number;
+      mp.marks[key] = Math.min(3, before + added);
+      const allClosed = (o) => CRICKET_NUMBERS.every((n) => o.marks[String(n)] >= 3);
+      if (allClosed(mp) && match.players.every((o) => mp.points >= o.points)) {
+        recordTurnAchievements(mp);
+        mp.lastTurn = mp.turnDarts;
+        mp.turnDarts = [];
+        await finishMatch(match, mp.key, 'complete');
+        return { bust: false, finished: true };
       }
-      if (!target) {
-        let best = 1e9;
-        for (const { player: mp } of alive) {
-          if (mp.smokeUntil && mp.smokeUntil > now) continue;
-          const d = Math.hypot(mp.x - e.x, mp.z - e.z);
-          if (d < best) { best = d; target = mp; }
-        }
-        if (best > 17 && e.kind !== 'boss') target = null; // 索敵範囲外は待機
-      }
-      if (!target) continue;
-      const dx = target.x - e.x;
-      const dz = target.z - e.z;
-      const dist = Math.hypot(dx, dz) || 0.001;
-      e.ry = Math.atan2(dx, dz);
-      const wantRange = e.kind === 'ranged' ? Math.max(6, e.range - 2.5) : e.range * 0.85;
-      if (dist > wantRange) {
-        const slow = e.slowUntil > now ? 0.45 : 1;
-        const step = e.speed * slow * (ENEMY_TICK_MS / 1000);
-        const nx = e.x + (dx / dist) * Math.min(step, dist - wantRange + 0.4);
-        const nz = e.z + (dz / dist) * Math.min(step, dist - wantRange + 0.4);
-        if (isWalkable(inst, nx, nz)) { e.x = nx; e.z = nz; moved = true; }
-        else if (isWalkable(inst, nx, e.z)) { e.x = nx; moved = true; }
-        else if (isWalkable(inst, e.x, nz)) { e.z = nz; moved = true; }
-      } else if (e.kind === 'ranged' && dist < 4) {
-        // 遠距離敵は距離を取る
-        const step = e.speed * 0.8 * (ENEMY_TICK_MS / 1000);
-        const nx = e.x - (dx / dist) * step;
-        const nz = e.z - (dz / dist) * step;
-        if (isWalkable(inst, nx, nz)) { e.x = nx; e.z = nz; moved = true; }
-      }
-      // 攻撃
-      if (dist <= e.range + 0.6 && now - e.lastAtkAt >= e.atkCdMs) {
-        if (e.kind === 'ranged' && !hasLineOfSight(inst, e.x, e.z, target.x, target.z)) {
-          // 壁越しは撃たない
-        } else {
-          e.lastAtkAt = now;
-          broadcastInstance(inst, 'enemyAttack', {
-            enemyId: e.id, kind: e.kind, x: e.x, z: e.z,
-            targetId: target.id, tx: target.x, tz: target.z,
-          });
-          damagePlayer(inst, target, e.atk, e.name);
-        }
+      if (match.players.every(allClosed)) {
+        const winner = [...match.players].sort((a, b) => b.points - a.points)[0];
+        recordTurnAchievements(mp);
+        mp.lastTurn = mp.turnDarts;
+        mp.turnDarts = [];
+        await finishMatch(match, winner.key, 'complete');
+        return { bust: false, finished: true };
       }
     }
-    if (moved || alive.length) {
-      broadcastInstance(inst, 'enemies', {
-        enemies: inst.current.enemies.filter((e) => !e.dead).map(publicEnemy),
-        players: alive.map(({ player: mp }) => publicPlayer(mp)),
+  } else if (match.mode === 'countup') {
+    mp.score += dart.score;
+  }
+
+  if (mp.turnDarts.length >= 3) {
+    await endTurn(match, mp);
+    return { bust: false, finished: match.status === 'finished' };
+  }
+  return { bust: false, finished: false };
+}
+
+// ================= 報酬・試合終了 =================
+// 参加費なし・報酬のみ（負けてもコインは減らない）。
+// 時給換算で約4,500〜4,800上限目安になるよう各報酬を設定。
+function rewardFor(match, mp) {
+  if (mp.isCpu) return 0;
+  const humans = match.players.filter((o) => !o.isCpu);
+  const hasCpu = match.players.some((o) => o.isCpu);
+  if (match.mode === 'countup') {
+    if (humans.length === 1 && !hasCpu) {
+      return Math.min(700, Math.round(mp.score * 0.7)); // 単独
+    }
+    // 対戦は順位で（CPU含む順位。CPUには付与しない）
+    const rank = 1 + match.players.filter((o) => o.score > mp.score).length;
+    return [400, 200, 120, 80][Math.min(rank, 4) - 1];
+  }
+  const won = match.winnerKey === mp.key;
+  if (hasCpu) {
+    if (!won) return 80;
+    return { 1: 200, 2: 350, 3: 550 }[match.cpuLevel] || 200;
+  }
+  return won ? 400 : 100; // 友達対戦
+}
+async function grantReward(match, mp, amount) {
+  // txId は試合ID+accountKey で冪等（再送・再実行で二重付与なし）
+  const txId = match.id + ':' + mp.key;
+  const fingerprint = 'darts_reward:' + match.id;
+  await withAccountLock(mp.key, async () => {
+    const replay = await txReplay(txId, mp.key, mp.discordId, 'darts_reward', fingerprint)
+      .catch(() => null);
+    if (replay && (replay.dup || replay.conflict)) return;
+    const online = playerByAccount(mp.key);
+    const profile = online ? online.profile : await loadProfile(mp.key, mp.discordId);
+    const won = match.winnerKey === mp.key;
+    const solo = match.mode === 'countup'
+      && match.players.filter((o) => !o.isCpu).length === 1
+      && !match.players.some((o) => o.isCpu);
+    profile.darts.games++;
+    if (!solo) {
+      if (won) profile.darts.wins++;
+      else profile.darts.losses++;
+    }
+    if (match.mode === 'countup') {
+      profile.darts.bestCountUp = Math.max(profile.darts.bestCountUp, mp.score);
+    }
+    if (match.mode === '501' && won) {
+      profile.darts.best501 = profile.darts.best501 === null
+        ? mp.dartsThrown : Math.min(profile.darts.best501, mp.dartsThrown);
+    }
+    profile.totalEarned += amount;
+    const xpGain = solo
+      ? Math.max(10, Math.min(80, Math.round(mp.score / 10)))
+      : (won ? 60 : 25);
+    profile.xp += xpGain;
+    profile.level = levelFromXp(profile.xp);
+    mp.level = profile.level;
+    const result = { ok: true, reward: amount, matchId: match.id };
+    const applied = await applyCoins(
+      { accountKey: mp.key, discordId: mp.discordId },
+      amount, 'darts_reward',
+      `ダーツ${match.mode === '501' ? '501' : match.mode === 'cricket' ? 'クリケット' : 'カウントアップ'}報酬`,
+      txId, result, fingerprint);
+    if (applied) {
+      txResults.set(txId, {
+        accountKey: mp.key, kind: 'darts_reward', fingerprint, result,
       });
     }
+    await saveProfile(mp.key, mp.discordId, mp.name, profile).catch(() => {});
+    if (online) {
+      const view = await balanceView(online).catch(() => ({}));
+      sendTo(online.id, 'profile', { profile: online.profile, player: publicPlayer(online), ...view });
+    }
+  });
+}
+async function finishMatch(match, winnerKey, reason) {
+  if (match.status === 'finished') return;
+  match.status = 'finished';
+  match.winnerKey = winnerKey || null;
+  match.finishReason = reason || 'complete';
+  if (match.cpuTimer) { clearTimeout(match.cpuTimer); match.cpuTimer = null; }
+  const noReward = reason === 'cpu-leave' || reason === 'abandoned';
+  if (!match.rewarded && !noReward) {
+    match.rewarded = true;
+    for (const mp of match.players) {
+      if (mp.isCpu) continue;
+      // 離脱で終了した場合は勝者だけに報酬（離脱者には付与しない）
+      if (reason === 'leave' && mp.key !== winnerKey) continue;
+      const amount = reason === 'leave' && match.mode === 'countup'
+        ? 400 : rewardFor(match, mp);
+      match.rewards[mp.key] = amount;
+      await grantReward(match, mp, amount).catch(() => {});
+    }
+  }
+  for (const mp of match.players) {
+    // matchByAccount は再戦（/api/match/start）のために残す。
+    // activeMatchOf は finished を除外するので新規作成・合流は妨げない。
+    const p = playerByAccount(mp.key);
+    if (p && p.matchId === match.id) p.matchId = null;
+  }
+  broadcastMatch(match);
+  const winner = match.players.find((mp) => mp.key === winnerKey);
+  if (winner && reason === 'complete' && match.players.length > 1) {
+    feed(`🏆 ${winner.name} がダーツ${match.mode === '501' ? '501' : match.mode === 'cricket' ? 'クリケット' : 'カウントアップ'}で勝利！`);
+  }
+  // 終了した試合はしばらく残してから掃除（コード再利用防止のため少し置く）
+  const timer = setTimeout(() => {
+    matches.delete(match.id);
+    if (matchByCode.get(match.code) === match.id) matchByCode.delete(match.code);
+    for (const mp of match.players) {
+      if (matchByAccount.get(mp.key) === match.id) matchByAccount.delete(mp.key);
+    }
+  }, 10 * 60 * 1000);
+  if (timer.unref) timer.unref();
+}
+
+// ================= CPU =================
+function cpuAim(match, mp) {
+  if (match.mode === 'countup') return aimFor(20, 3);
+  if (match.mode === 'cricket') {
+    for (const n of CRICKET_NUMBERS) {
+      if (mp.marks[String(n)] < 3) return n === 25 ? { x: 0, y: 0 } : aimFor(n, 3);
+    }
+    // 全クローズ済みで得点が足りない時は、相手が開いている一番大きい数字で稼ぐ
+    for (const n of CRICKET_NUMBERS) {
+      if (match.players.some((o) => o !== mp && o.marks[String(n)] < 3)) {
+        return n === 25 ? { x: 0, y: 0 } : aimFor(n, 3);
+      }
+    }
+    return aimFor(20, 3);
+  }
+  // 501: 基本T20、残りが小さい時はチェックアウト狙い（簡易）
+  const rem = mp.remaining;
+  if (rem === 50) return { x: 0, y: 0 }; // インブル
+  if (rem <= 40 && rem % 2 === 0) return aimFor(rem / 2, 2); // ダブルで上がり
+  if (rem < 40 && rem % 2 === 1) return aimFor(1, 1); // 偶数に寄せる
+  if (rem > 40 && rem <= 60) return aimFor(rem - 40, 1); // D20を残す
+  if (rem === 61) return aimFor(19, 3); // 57引いて4残し
+  if (rem === 63) return aimFor(13, 3); // 39引いて24残し
+  return aimFor(20, 3);
+}
+function scheduleCpu(match) {
+  if (match.status !== 'playing' || match.cpuTimer) return;
+  const cur = currentPlayer(match);
+  if (!cur || !cur.isCpu) return;
+  match.cpuTimer = setTimeout(() => {
+    match.cpuTimer = null;
+    cpuThrow(match).catch(() => {});
+  }, CPU_DELAY_MS);
+  if (match.cpuTimer.unref) match.cpuTimer.unref();
+}
+async function cpuThrow(match) {
+  if (match.status !== 'playing') return;
+  const mp = currentPlayer(match);
+  if (!mp || !mp.isCpu) return;
+  const aim = cpuAim(match, mp);
+  const dart = landing(aim.x, aim.y, CPU_SIGMA[mp.cpuLevel] || 0.1);
+  const result = await applyDart(match, mp, dart);
+  broadcastDart(match, mp, dart);
+  if (match.status === 'finished') return;
+  if (result.bust || mp.turnDarts.length === 0) {
+    // ターン交代済み。次もCPUなら続ける（通常は人間へ）
+    scheduleCpu(match);
+  } else {
+    scheduleCpu(match); // 同じターンの次の1投
   }
 }
-setInterval(enemyTick, ENEMY_TICK_MS).unref();
 
-// 放置プレイヤー掃除・パーティ整理
+// 放置プレイヤー掃除・古い試合の整理
 function tick() {
   const now = Date.now();
   for (const p of [...players.values()]) {
     if (now - p.lastSeen > 45000) removePlayer(p.id, 'timeout');
   }
-  for (const party of [...parties.values()]) {
-    for (const key of [...party.members]) {
-      if (!playerByAccount(key)) {
-        // 切断メンバーは残す（再接続で復帰）。全員いなければ解散。
+  for (const match of [...matches.values()]) {
+    if (match.status === 'lobby' && now - match.createdAt > 2 * 60 * 60 * 1000) {
+      for (const mp of match.players) {
+        if (matchByAccount.get(mp.key) === match.id) matchByAccount.delete(mp.key);
       }
+      matches.delete(match.id);
+      if (matchByCode.get(match.code) === match.id) matchByCode.delete(match.code);
     }
-    const anyOnline = [...party.members].some((k) => playerByAccount(k));
-    if (!anyOnline) {
-      if (!party.emptySince) party.emptySince = now;
-      if (now - party.emptySince > 5 * 60 * 1000) {
-        partyByCode.delete(party.code);
-        parties.delete(party.id);
-      }
-    } else party.emptySince = 0;
   }
 }
 setInterval(tick, 5000).unref();
@@ -1322,11 +1198,10 @@ function removePlayer(id, reason) {
   const p = players.get(id);
   if (!p) return;
   players.delete(id);
-  broadcastScope(p, 'leave', { id, name: p.name, reason: reason || 'leave' });
-  // ダンジョンの席と財宝は切断猶予中保持（再接続で復帰、5分で没収）
-  const party = partyOf(p);
-  if (party) broadcastParty(party, 'party', { party: partyView(party) });
+  broadcast('leave', { id, name: p.name, reason: reason || 'leave' });
+  // 試合の席は保持（再接続で復帰できる）
 }
+
 
 // ================= HTTP =================
 function authPlayer(body) {
@@ -1551,13 +1426,12 @@ const server = http.createServer(async (req, res) => {
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no',
       });
-      const inst = p.instanceId ? instances.get(p.instanceId) : null;
+      const match = activeMatchOf(p.accountKey);
       res.write(`event: init\ndata: ${JSON.stringify({
-        players: visiblePlayers(p), serverTime: Date.now(),
-        party: partyView(partyOf(p)),
-        dungeon: inst ? floorView(inst) : null,
-        loot: inst ? lootView(inst.members.get(p.accountKey)) : null,
+        players: [...players.values()].map(publicPlayer),
+        match: matchView(match),
         version: APP_VERSION, maintenance: maintenanceView(),
+        serverTime: Date.now(),
       })}\n\n`);
       const client = { res, playerId: id };
       clients.add(client);
@@ -1597,7 +1471,7 @@ const server = http.createServer(async (req, res) => {
           const startCoins = Math.max(0, Math.floor(Number(process.env.CLEAN_START_COINS) || 0));
           if (startCoins) mem.guestCoins.set(accountKey, startCoins);
         }
-        // 同じアカウントの既存プレイヤーは置き換え（場所・パーティ・ダンジョン席を引き継ぐ）
+        // 同じアカウントの既存プレイヤーは置き換え（試合の席は引き継ぐ）
         let old = null;
         for (const o of [...players.values()]) {
           if (o.accountKey === accountKey) { old = o; players.delete(o.id); }
@@ -1606,57 +1480,26 @@ const server = http.createServer(async (req, res) => {
           id: crypto.randomUUID(),
           token: crypto.randomBytes(16).toString('hex'),
           accountKey, discordId, name, color: profile.color, profile,
-          x: TOWN.spawn.x, z: TOWN.spawn.z, ry: 0,
-          moving: false, running: false,
-          zone: 'town', instanceId: null, floor: 0, downed: false,
-          hp: 1, maxHp: 1, mp: 100,
-          partyId: old ? old.partyId : null,
-          lastSeen: Date.now(), lastMoveAt: Date.now(), lastChatAt: 0,
-          lastAtkAt: 0, skillAt: {}, shieldUntil: 0, smokeUntil: 0,
-          saveTimer: null,
+          matchId: old ? old.matchId : null,
+          lastSeen: Date.now(), lastChatAt: 0, saveTimer: null,
         };
-        p.maxHp = statsOf(p).maxHp;
-        p.hp = p.maxHp;
-        // パーティ復帰
-        if (p.partyId && !parties.has(p.partyId)) p.partyId = null;
-        if (!p.partyId) {
-          for (const party of parties.values()) {
-            if (party.members.has(accountKey)) { p.partyId = party.id; break; }
-          }
+        const match = activeMatchOf(accountKey);
+        p.matchId = match ? match.id : null;
+        if (match) {
+          const mp = match.players.find((o) => o.key === accountKey);
+          if (mp) { mp.name = name; mp.color = p.color; mp.level = profile.level; }
         }
         players.set(p.id, p);
-        // ダンジョン席への復帰（切断猶予中）
-        const instId = instanceByAccount.get(accountKey);
-        const inst = instId ? instances.get(instId) : null;
-        let restored = false;
-        if (inst && inst.members.has(accountKey)) {
-          if (old && old.instanceId === inst.id) {
-            p.zone = 'dungeon'; p.instanceId = inst.id; p.floor = inst.floor;
-            p.x = old.x; p.z = old.z; p.hp = Math.max(1, old.hp);
-            p.mp = old.mp; p.downed = old.downed;
-            restored = true;
-          } else {
-            enterFloor(p, inst, false);
-            restored = true;
-          }
-          inst.members.get(accountKey).lastSeenAt = Date.now();
-        } else if (old && old.zone === 'town') {
-          p.x = old.x; p.z = old.z;
-        }
         await saveProfile(accountKey, discordId, name, profile).catch(() => {});
         const view = await balanceView(p);
-        broadcastScope(p, 'join', { player: publicPlayer(p) }, p.id);
-        const party = partyOf(p);
-        if (party) broadcastParty(party, 'party', { party: partyView(party) });
+        broadcast('join', { player: publicPlayer(p) }, p.id);
         return sendJson(res, 200, {
-          ok: true, id: p.id, token: p.token, player: publicPlayer(p),
-          players: visiblePlayers(p),
-          profile, ...view, catalog: CATALOG, serverTime: Date.now(),
-          party: partyView(party),
-          dungeon: restored && inst ? floorView(inst) : null,
-          loot: restored && inst ? lootView(inst.members.get(accountKey)) : null,
+          ok: true, id: p.id, token: p.token, accountKey: p.accountKey, player: publicPlayer(p),
+          players: [...players.values()].map(publicPlayer),
+          profile, ...view, catalog: CATALOG,
           isAdmin: isAdminPlayer(p),
           version: APP_VERSION, maintenance: maintenanceView(),
+          match: matchView(match),
         });
       }
 
@@ -1668,62 +1511,23 @@ const server = http.createServer(async (req, res) => {
           error: 'メンテナンス中です。しばらく待ってね',
         });
       }
-      const myInst = () => (p.instanceId ? instances.get(p.instanceId) : null);
 
-      if (pathname === '/api/move') {
-        if (p.downed) return sendJson(res, 200, { ok: true, x: p.x, z: p.z, downed: true });
-        const now = Date.now();
-        const dt = Math.min(2, Math.max(0, (now - p.lastMoveAt) / 1000));
-        const speedCap = p.running ? MAX_SPEED : Math.max(9, statsOf(p).speed + 1.5);
-        const allowance = speedCap * SPEED_MULT * dt + 1.2;
-        let nx = Number(body.x); let nz = Number(body.z);
-        if (!Number.isFinite(nx)) nx = p.x;
-        if (!Number.isFinite(nz)) nz = p.z;
-        const dx = nx - p.x; const dz = nz - p.z;
-        const dist = Math.hypot(dx, dz);
-        if (dist > allowance && dist > 0) {
-          nx = p.x + dx * (allowance / dist);
-          nz = p.z + dz * (allowance / dist);
-        }
-        if (p.zone === 'town') {
-          const r = Math.hypot(nx, nz);
-          if (r > TOWN_RADIUS) { nx *= TOWN_RADIUS / r; nz *= TOWN_RADIUS / r; }
-        } else {
-          const inst = myInst();
-          if (!inst) { respawnToTown(p); return sendJson(res, 200, { ok: true, x: p.x, z: p.z, zone: 'town' }); }
-          // 壁抜け防止: 目標が壁なら軸ごとに滑らせる
-          if (!isWalkable(inst, nx, nz)) {
-            if (isWalkable(inst, nx, p.z)) nz = p.z;
-            else if (isWalkable(inst, p.x, nz)) nx = p.x;
-            else { nx = p.x; nz = p.z; }
-          }
-        }
-        p.x = Math.round(nx * 100) / 100;
-        p.z = Math.round(nz * 100) / 100;
-        if (Number.isFinite(Number(body.ry))) p.ry = Number(body.ry);
-        p.moving = !!body.moving;
-        p.running = !!body.running;
-        p.lastMoveAt = now;
-        broadcastScope(p, 'move', { player: publicPlayer(p) }, p.id);
-        return sendJson(res, 200, { ok: true, x: p.x, z: p.z });
-      }
       if (pathname === '/api/chat') {
         const text = sanitizeText(body.text, 120);
         if (!text) return sendJson(res, 400, { ok: false, error: 'empty' });
         const now = Date.now();
         if (now - p.lastChatAt < 400) return sendJson(res, 429, { ok: false, error: 'too fast' });
         p.lastChatAt = now;
-        broadcastScope(p, 'chat', { id: p.id, name: p.name, color: p.color, text, ts: now });
+        broadcast('chat', { id: p.id, name: p.name, color: p.color, text, ts: now });
         return sendJson(res, 200, { ok: true });
       }
       if (pathname === '/api/heartbeat') {
-        const inst = myInst();
         return sendJson(res, 200, {
-          ok: true, playerIds: visiblePlayers(p).map((o) => o.id),
+          ok: true, playerIds: [...players.values()].map((o) => o.id),
           serverTime: Date.now(),
           version: APP_VERSION, maintenance: maintenanceView(),
-          player: publicPlayer(p), party: partyView(partyOf(p)),
-          loot: inst ? lootView(inst.members.get(p.accountKey)) : null,
+          player: publicPlayer(p),
+          match: matchView(activeMatchOf(p.accountKey)),
         });
       }
       if (pathname === '/api/leave') {
@@ -1731,549 +1535,244 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { ok: true });
       }
       if (pathname === '/api/state') {
-        const inst = myInst();
         const view = await balanceView(p);
         return sendJson(res, 200, {
-          ok: true, player: publicPlayer(p), players: visiblePlayers(p),
-          profile: p.profile, ...view, party: partyView(partyOf(p)),
-          dungeon: inst ? floorView(inst) : null,
-          loot: inst ? lootView(inst.members.get(p.accountKey)) : null,
+          ok: true, player: publicPlayer(p),
+          players: [...players.values()].map(publicPlayer),
+          profile: p.profile, ...view, catalog: CATALOG,
+          isAdmin: isAdminPlayer(p),
+          match: matchView(activeMatchOf(p.accountKey)),
           version: APP_VERSION, maintenance: maintenanceView(),
         });
       }
 
-      // ---- 職業変更（いつでも可） ----
-      if (pathname === '/api/class/set') {
-        const cls = CLASS_MAP.get(body.classId);
-        if (!cls) return sendJson(res, 400, { ok: false, error: 'その職業はないよ' });
-        const ratio = p.maxHp > 0 ? p.hp / p.maxHp : 1;
-        p.profile.classId = cls.id;
-        p.maxHp = statsOf(p).maxHp;
-        p.hp = Math.max(1, Math.round(p.maxHp * ratio));
-        if (p.downed) p.hp = 0;
-        await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
-        broadcastScope(p, 'playerHp', { player: publicPlayer(p) });
-        const party = partyOf(p);
-        if (party) broadcastParty(party, 'party', { party: partyView(party) });
-        return sendJson(res, 200, { ok: true, profile: p.profile, player: publicPlayer(p) });
+      // ---- 試合作成 ----
+      if (pathname === '/api/match/create') {
+        const mode = ['501', 'cricket', 'countup'].includes(body.mode) ? body.mode : null;
+        if (!mode) return sendJson(res, 400, { ok: false, error: 'そのルールはないよ' });
+        const cpuLevel = [0, 1, 2, 3].includes(Number(body.cpuLevel)) ? Number(body.cpuLevel) : 0;
+        if (activeMatchOf(p.accountKey)) {
+          return sendJson(res, 409, { ok: false, error: 'すでに試合に入っているよ。先に抜けてね' });
+        }
+        const match = createMatch(p, mode, !!body.doubleOut, cpuLevel);
+        return sendJson(res, 200, { ok: true, match: matchView(match) });
       }
-
-      // ---- パーティ ----
-      if (pathname === '/api/party/create') {
-        if (partyOf(p)) return sendJson(res, 409, { ok: false, error: 'すでにパーティに入っているよ' });
-        let code = '';
-        const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-        do {
-          code = Array.from({ length: 6 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
-        } while (partyByCode.has(code));
-        const party = {
-          id: crypto.randomUUID(), code, leaderKey: p.accountKey,
-          members: new Set([p.accountKey]), emptySince: 0,
-        };
-        parties.set(party.id, party);
-        partyByCode.set(code, party.id);
-        p.partyId = party.id;
-        return sendJson(res, 200, { ok: true, party: partyView(party) });
-      }
-      if (pathname === '/api/party/join') {
-        if (partyOf(p)) return sendJson(res, 409, { ok: false, error: 'すでにパーティに入っているよ。先に抜けてね' });
+      // ---- 招待コードで合流（ロビー・対戦中どちらも可、最大4人） ----
+      if (pathname === '/api/match/join') {
         const code = String(body.code || '').trim().toUpperCase();
-        const party = parties.get(partyByCode.get(code));
-        if (!party) return sendJson(res, 404, { ok: false, error: 'その招待コードのパーティはないよ' });
-        if (party.members.size >= PARTY_MAX) {
-          return sendJson(res, 409, { ok: false, error: `パーティは最大${PARTY_MAX}人までだよ` });
+        const match = matches.get(matchByCode.get(code));
+        if (!match || match.status === 'finished') {
+          return sendJson(res, 404, { ok: false, error: 'その招待コードの試合はないよ' });
         }
-        party.members.add(p.accountKey);
-        p.partyId = party.id;
-        broadcastParty(party, 'party', { party: partyView(party) });
-        broadcastParty(party, 'feed', { text: `🎉 ${p.name} がパーティに合流した！` });
-        // 進行中ダンジョンがあれば合流できることを知らせる
-        return sendJson(res, 200, { ok: true, party: partyView(party) });
+        if (match.players.some((mp) => mp.key === p.accountKey)) {
+          return sendJson(res, 200, { ok: true, match: matchView(match) });
+        }
+        if (activeMatchOf(p.accountKey)) {
+          return sendJson(res, 409, { ok: false, error: 'すでに別の試合に入っているよ。先に抜けてね' });
+        }
+        if (match.cpuLevel > 0) {
+          return sendJson(res, 409, { ok: false, error: 'CPU対戦には合流できないよ' });
+        }
+        if (match.players.length >= MATCH_MAX) {
+          return sendJson(res, 409, { ok: false, error: `試合は最大${MATCH_MAX}人までだよ` });
+        }
+        // 途中合流は初期状態で末尾に追加
+        match.players.push(newMatchPlayer(p));
+        matchByAccount.set(p.accountKey, match.id);
+        p.matchId = match.id;
+        broadcastMatch(match);
+        feed(`🎉 ${p.name} がダーツの試合に合流した！`);
+        return sendJson(res, 200, { ok: true, match: matchView(match) });
       }
-      if (pathname === '/api/party/leave') {
-        const party = partyOf(p);
-        if (!party) return sendJson(res, 409, { ok: false, error: 'パーティに入っていないよ' });
-        if (p.zone === 'dungeon') {
-          return sendJson(res, 409, { ok: false, error: 'ダンジョンの中では抜けられないよ。帰還してからね' });
+      // ---- 試合開始（ホストのみ） ----
+      if (pathname === '/api/match/start') {
+        // 終了済み試合への start は再戦（同じ参加者・設定で新しい試合ID）
+        const match = matches.get(matchByAccount.get(p.accountKey)) || null;
+        if (!match) return sendJson(res, 409, { ok: false, error: '試合に入っていないよ' });
+        if (match.hostKey !== p.accountKey) {
+          return sendJson(res, 403, { ok: false, error: '開始できるのはホストだけだよ' });
         }
-        party.members.delete(p.accountKey);
-        p.partyId = null;
-        if (party.leaderKey === p.accountKey && party.members.size) {
-          party.leaderKey = [...party.members][0];
+        if (match.status === 'playing') {
+          return sendJson(res, 409, { ok: false, error: 'もう始まっているよ' });
         }
-        if (!party.members.size) {
-          partyByCode.delete(party.code);
-          parties.delete(party.id);
-        } else {
-          broadcastParty(party, 'party', { party: partyView(party) });
-        }
-        return sendJson(res, 200, { ok: true, party: null });
-      }
-
-      // ---- ダンジョン出発・合流 ----
-      if (pathname === '/api/dungeon/start') {
-        if (p.zone === 'dungeon') return sendJson(res, 409, { ok: false, error: 'すでにダンジョンの中だよ' });
-        if (Math.hypot(p.x - TOWN.entrance.x, p.z - TOWN.entrance.z) > 9) {
-          return sendJson(res, 400, { ok: false, error: 'ダンジョン入口（北のポータル）まで近づいてね' });
-        }
-        const party = partyOf(p);
-        let members = [p];
-        if (party) {
-          const active = [...instances.values()].find((i) => i.partyId === party.id);
-          if (active) {
-            return sendJson(res, 409, {
-              ok: false, error: 'パーティはすでに潜っているよ。「合流」から入ってね',
-              party: partyView(party),
-            });
+        if (match.status === 'finished') {
+          // オンラインの人間＋CPUだけ残して状態をリセット
+          match.players = match.players.filter((mp) => mp.isCpu || playerByAccount(mp.key));
+          for (const mp of match.players) {
+            const fresh = mp.isCpu ? newCpuPlayer(mp.cpuLevel)
+              : newMatchPlayer(playerByAccount(mp.key));
+            Object.assign(mp, fresh);
           }
-          // 街にいるパーティメンバー全員で出発（切断中・別場所は置いていく＝後から合流可）
-          members = [...party.members]
-            .map((k) => playerByAccount(k))
-            .filter((mp) => mp && mp.zone === 'town');
-          if (!members.includes(p)) members.push(p);
-        }
-        const inst = startInstance(members, party ? party.id : null);
-        for (const mp of members) {
-          if (mp.id !== p.id) {
-            sendTo(mp.id, 'floor', {
-              dungeon: floorView(inst), player: publicPlayer(mp),
-              players: visiblePlayers(mp), profile: mp.profile,
-              loot: lootView(inst.members.get(mp.accountKey)),
-              started: true,
-            });
+          matches.delete(match.id);
+          match.id = crypto.randomUUID();
+          match.winnerKey = null;
+          match.rewards = {};
+          match.rewarded = false;
+          match.finishReason = null;
+          matches.set(match.id, match);
+          for (const mp of match.players) {
+            if (mp.isCpu) continue;
+            matchByAccount.set(mp.key, match.id);
+            const mpPlayer = playerByAccount(mp.key);
+            if (mpPlayer) mpPlayer.matchId = match.id;
           }
         }
-        if (party) broadcastParty(party, 'party', { party: partyView(party) });
-        return sendJson(res, 200, {
-          ok: true, dungeon: floorView(inst), player: publicPlayer(p),
-          players: visiblePlayers(p), profile: p.profile,
-          loot: lootView(inst.members.get(p.accountKey)),
-          party: partyView(party),
-        });
+        const min = match.mode === 'countup' ? 1 : 2;
+        if (match.players.length < min) {
+          return sendJson(res, 409, { ok: false, error: `あと${min - match.players.length}人必要だよ` });
+        }
+        startMatch(match);
+        return sendJson(res, 200, { ok: true, match: matchView(match) });
       }
-      if (pathname === '/api/dungeon/join') {
-        // 進行中パーティへの途中合流
-        if (p.zone === 'dungeon') return sendJson(res, 409, { ok: false, error: 'すでにダンジョンの中だよ' });
-        const party = partyOf(p);
-        if (!party) return sendJson(res, 409, { ok: false, error: 'パーティに入ってから合流してね' });
-        const inst = [...instances.values()].find((i) => i.partyId === party.id);
-        if (!inst) return sendJson(res, 404, { ok: false, error: '進行中のダンジョンはないよ' });
-        if (!inst.members.has(p.accountKey)) {
-          if (inst.members.size >= PARTY_MAX) {
-            return sendJson(res, 409, { ok: false, error: 'ダンジョンは満員だよ' });
-          }
-          inst.members.set(p.accountKey, { loot: emptyLoot(), joinedAt: Date.now(), lastSeenAt: Date.now() });
-          p.profile.dungeonRuns++;
-          p.profile.bestFloor = Math.max(p.profile.bestFloor, inst.floor);
+      // ---- 試合から抜ける ----
+      if (pathname === '/api/match/leave') {
+        const match = activeMatchOf(p.accountKey);
+        if (!match) return sendJson(res, 200, { ok: true });
+        const idx = match.players.findIndex((mp) => mp.key === p.accountKey);
+        if (matchByAccount.get(p.accountKey) === match.id) matchByAccount.delete(p.accountKey);
+        p.matchId = null;
+        const hasCpu = match.players.some((mp) => mp.isCpu);
+        if (match.status === 'playing' && hasCpu) {
+          // CPU戦離脱は敗北扱いで報酬なし終了
+          p.profile.darts.games++;
+          p.profile.darts.losses++;
           saveSoon(p);
+          await finishMatch(match, match.players.find((mp) => mp.isCpu).key, 'cpu-leave');
+          return sendJson(res, 200, { ok: true });
         }
-        instanceByAccount.set(p.accountKey, inst.id);
-        enterFloor(p, inst, true);
-        broadcastInstance(inst, 'join', { player: publicPlayer(p) });
-        broadcastParty(party, 'party', { party: partyView(party) });
-        return sendJson(res, 200, {
-          ok: true, dungeon: floorView(inst), player: publicPlayer(p),
-          players: visiblePlayers(p), profile: p.profile,
-          loot: lootView(inst.members.get(p.accountKey)),
-          party: partyView(party),
-        });
-      }
-      if (pathname === '/api/dungeon/descend') {
-        const inst = myInst();
-        if (!inst || p.zone !== 'dungeon') return sendJson(res, 409, { ok: false, error: 'ダンジョンの中じゃないよ' });
-        if (p.downed) return sendJson(res, 409, { ok: false, error: '倒れている間は降りられないよ' });
-        if (inst.floor >= MAX_FLOOR) {
-          return sendJson(res, 409, { ok: false, error: 'ここが最深部だよ。ポータルから帰還しよう' });
+        if (idx >= 0) match.players.splice(idx, 1);
+        if (!match.players.length) {
+          await finishMatch(match, null, 'abandoned');
+          return sendJson(res, 200, { ok: true });
         }
-        if (inst.current.bossAlive) {
-          return sendJson(res, 409, { ok: false, error: 'ボスを倒すまで階段は開かないよ' });
-        }
-        const s = inst.current.stairs;
-        if (Math.hypot(p.x - s.x, p.z - s.z) > 4.5) {
-          return sendJson(res, 400, { ok: false, error: '階段まで近づいてね' });
-        }
-        descendInstance(inst);
-        return sendJson(res, 200, {
-          ok: true, dungeon: floorView(inst), player: publicPlayer(p),
-          players: visiblePlayers(p), profile: p.profile,
-          loot: lootView(inst.members.get(p.accountKey)),
-        });
-      }
-      if (pathname === '/api/dungeon/return') {
-        // 帰還して換金。txId冪等（再送しても二重換金しない）。
-        const txId = validTxId(body.txId);
-        if (!txId) return sendJson(res, 400, { ok: false, error: 'txId が必要だよ' });
-        const useSmoke = !!body.useSmoke;
-        const fingerprint = 'return:' + (useSmoke ? 'smoke' : 'portal');
-        const out = await withAccountLock(p.accountKey, async () => {
-          const replay = await txReplay(txId, p.accountKey, p.discordId, 'dungeon_return', fingerprint);
-          if (replay && replay.conflict) return { status: 409, data: { ok: false, error: 'その取引IDはもう使われているよ。もう一度試してね' } };
-          if (replay && replay.dup) return { status: 200, data: replay.dup };
-          const inst = myInst();
-          if (!inst || p.zone !== 'dungeon') {
-            return { status: 409, data: { ok: false, error: 'ダンジョンの中じゃないよ' } };
+        if (match.hostKey === p.accountKey) match.hostKey = match.players[0].key;
+        if (match.status === 'playing') {
+          // 対戦中離脱はその人を除外。残り1人ならその人の勝利で終了
+          if (match.players.length === 1) {
+            await finishMatch(match, match.players[0].key, 'leave');
+            return sendJson(res, 200, { ok: true });
           }
-          if (p.downed) {
-            return { status: 409, data: { ok: false, error: '倒れている間は帰還できないよ。仲間に起こしてもらってね' } };
-          }
-          if (useSmoke) {
-            if ((p.profile.consumables.smoke || 0) < 1) {
-              return { status: 409, data: { ok: false, error: '帰還の煙玉を持っていないよ' } };
-            }
-          } else {
-            const portal = inst.current.portal;
-            if (Math.hypot(p.x - portal.x, p.z - portal.z) > 5) {
-              return { status: 400, data: { ok: false, error: '帰還ポータルまで近づいてね（煙玉ならどこからでも）' } };
+          if (idx < match.turnIdx) match.turnIdx--;
+          else if (idx === match.turnIdx && match.turnIdx >= match.players.length) {
+            match.turnIdx = 0;
+            match.round++;
+            if (match.mode === 'countup' && match.round > COUNTUP_ROUNDS) {
+              match.round = COUNTUP_ROUNDS;
+              const winner = [...match.players].sort((a, b) => b.score - a.score)[0];
+              await finishMatch(match, winner.key, 'complete');
+              return sendJson(res, 200, { ok: true });
             }
           }
-          const member = inst.members.get(p.accountKey);
-          const loot = member ? member.loot : emptyLoot();
-          const banked = loot.coins;
-          const cleared = inst.floor >= MAX_FLOOR && !inst.current.bossAlive;
-          // 素材・図鑑をプロフィールへ確定
-          for (const k of ['screw', 'sparkle', 'gem']) {
-            p.profile.materials[k] += loot.materials[k] || 0;
-          }
-          const newTreasures = [];
-          for (const t of loot.treasures) {
-            if (!p.profile.collection[t.id]) newTreasures.push(t.id);
-            p.profile.collection[t.id] = (p.profile.collection[t.id] || 0) + 1;
-          }
-          if (useSmoke) p.profile.consumables.smoke--;
-          p.profile.totalBanked += banked;
-          p.profile.totalEarned += banked;
-          if (cleared) p.profile.dungeonClears++;
-          const before = await balanceView(p);
-          const result = {
-            ok: true, banked, floor: inst.floor, cleared,
-            materials: { ...loot.materials },
-            treasures: loot.treasures.map((t) => ({ id: t.id, name: t.name, icon: t.icon, rarity: t.rarity, value: t.value })),
-            newTreasures,
-            profile: JSON.parse(JSON.stringify(p.profile)),
-            balance: before.balance + banked,
-            pendingDelta: before.pendingDelta + (p.discordId ? banked : 0),
-          };
-          const applied = await applyCoins(p, banked, 'dungeon_return',
-            `ダンジョン地下${inst.floor}階から帰還・財宝換金`, txId, result, fingerprint);
-          if (!applied) return { status: 409, data: { ok: false, error: 'その取引IDはもう使われているよ。もう一度試してね' } };
-          txResults.set(txId, { accountKey: p.accountKey, kind: 'dungeon_return', fingerprint, result });
-          await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
-          // インスタンスから離脱（残りの仲間は続行できる）
-          inst.members.delete(p.accountKey);
-          if (instanceByAccount.get(p.accountKey) === inst.id) instanceByAccount.delete(p.accountKey);
-          const party = partyOf(p);
-          respawnToTown(p);
-          result.player = publicPlayer(p);
-          result.players = visiblePlayers(p);
-          result.party = partyView(party);
-          if (inst.members.size === 0) destroyInstance(inst);
-          else broadcastInstance(inst, 'leave', { id: p.id, name: p.name, reason: 'return' });
-          if (party) broadcastParty(party, 'party', { party: partyView(party) });
-          if (cleared) feed(`🏆 ${p.name} が地下10階を制覇して財宝 ${banked.toLocaleString('ja-JP')} コインを持ち帰った！`);
-          return { status: 200, data: result };
-        });
-        return sendJson(res, out.status, out.data);
+          const cur = currentPlayer(match);
+          if (cur && idx === match.turnIdx) cur.turnStartRemaining = cur.remaining;
+          scheduleCpu(match);
+        }
+        broadcastMatch(match);
+        return sendJson(res, 200, { ok: true });
       }
-      if (pathname === '/api/dungeon/chest') {
-        const inst = myInst();
-        if (!inst || p.zone !== 'dungeon') return sendJson(res, 409, { ok: false, error: 'ダンジョンの中じゃないよ' });
-        if (p.downed) return sendJson(res, 409, { ok: false, error: '倒れている間は開けられないよ' });
-        const chest = inst.current.chests.find((c) => c.id === body.chestId);
-        if (!chest) return sendJson(res, 404, { ok: false, error: 'その宝箱はないよ' });
-        if (chest.opened) return sendJson(res, 409, { ok: false, error: 'もう開いているよ' });
-        if (Math.hypot(p.x - chest.x, p.z - chest.z) > 4) {
-          return sendJson(res, 400, { ok: false, error: '宝箱まで近づいてね' });
+      // ---- 投擲（着弾はサーバー再計算） ----
+      if (pathname === '/api/match/throw') {
+        const match = activeMatchOf(p.accountKey);
+        if (!match || match.status !== 'playing') {
+          return sendJson(res, 409, { ok: false, error: '対戦中じゃないよ' });
         }
-        chest.opened = true;
-        const floor = inst.floor;
-        // 罠: 盗賊は無効化。他は15%でダメージ（財宝はもらえる）
-        let trap = 0;
-        if (p.profile.classId !== 'thief' && Math.random() < 0.15) {
-          trap = Math.round((8 + floor * 3) * ENEMY_DMG_MULT);
-          p.hp = Math.max(1, p.hp - trap); // 罠では倒れない
+        const mp = currentPlayer(match);
+        if (!mp || mp.key !== p.accountKey) {
+          return sendJson(res, 409, { ok: false, error: 'いまはあなたのターンじゃないよ' });
         }
-        // 個人ルート: 生存メンバー全員がそれぞれ財宝を得る
-        for (const { member, player: mp } of aliveMembers(inst)) {
-          const luck = (mp.profile.classId === 'thief' ? 0.6 : 0) + mp.profile.gear.lantern * 0.05;
-          const thiefBonus = mp.profile.classId === 'thief' ? 1.25 : 1;
-          const got = grantLootToMember(member, floor, {
-            coinBase: (18 + floor * 15) * thiefBonus,
-            matChance: 0.9, treasureChance: 0.12, luck,
-          });
-          sendTo(mp.id, 'loot', {
-            source: 'chest', coins: got.coins, mats: got.mats,
-            treasure: got.treasure ? { id: got.treasure.id, name: got.treasure.name, icon: got.treasure.icon, rarity: got.treasure.rarity, value: got.treasure.value } : null,
-            loot: lootView(member), profile: mp.profile,
-          });
+        let aimX = Number(body.aimX);
+        let aimY = Number(body.aimY);
+        let power = Number(body.power);
+        if (!Number.isFinite(aimX) || !Number.isFinite(aimY) || !Number.isFinite(power)) {
+          return sendJson(res, 400, { ok: false, error: '狙いとパワーを送ってね' });
         }
-        broadcastInstance(inst, 'chest', { chestId: chest.id, openedBy: p.name, x: chest.x, z: chest.z });
-        const member = inst.members.get(p.accountKey);
-        return sendJson(res, 200, {
-          ok: true, trap, player: publicPlayer(p),
-          loot: lootView(member), profile: p.profile,
-        });
-      }
-
-      // ---- 戦闘アクション（通常攻撃・スキル。ダメージはサーバー計算） ----
-      if (pathname === '/api/dungeon/action') {
-        const inst = myInst();
-        if (!inst || p.zone !== 'dungeon') return sendJson(res, 409, { ok: false, error: 'ダンジョンの中じゃないよ' });
-        if (p.downed) return sendJson(res, 409, { ok: false, error: '倒れているよ…仲間に起こしてもらってね' });
-        const action = String(body.action || 'attack');
-        const cls = classOf(p);
-        const st = statsOf(p);
         const now = Date.now();
-        const enemies = inst.current.enemies.filter((e) => !e.dead);
-        const nearest = (maxRange) => {
-          let best = null; let bestD = 1e9;
-          for (const e of enemies) {
-            const d = Math.hypot(e.x - p.x, e.z - p.z);
-            if (d <= maxRange && d < bestD
-              && (st.range <= 4 || hasLineOfSight(inst, p.x, p.z, e.x, e.z))) {
-              best = e; bestD = d;
-            }
-          }
-          return best;
-        };
-        const hitEnemy = (e, mult, critForce) => {
-          const crit = critForce || Math.random() < st.crit;
-          const dmg = Math.max(1, Math.round(
-            st.atk * mult * DMG_MULT * (0.85 + Math.random() * 0.3) * (crit ? 1.8 : 1)));
-          e.hp -= dmg;
-          const killed = e.hp <= 0;
-          if (killed) e.dead = true;
-          broadcastInstance(inst, 'hit', {
-            enemyId: e.id, damage: dmg, crit, x: e.x, z: e.z,
-            hp: Math.max(0, Math.ceil(e.hp)), maxHp: e.maxHp, by: p.id,
-          });
-          if (killed) onEnemyKilled(inst, e, p);
-          return { enemyId: e.id, damage: dmg, crit, killed };
-        };
-
-        if (action === 'attack') {
-          if (now - p.lastAtkAt < st.atkCdMs * 0.85) {
-            return sendJson(res, 429, { ok: false, error: '攻撃の間隔が短すぎるよ', cdMs: st.atkCdMs });
-          }
-          const target = nearest(st.range + 1.2);
-          if (!target) return sendJson(res, 400, { ok: false, error: '射程内に敵がいないよ' });
-          p.lastAtkAt = now;
-          p.ry = Math.atan2(target.x - p.x, target.z - p.z);
-          broadcastInstance(inst, 'playerAttack', {
-            playerId: p.id, classId: cls.id, x: p.x, z: p.z,
-            tx: target.x, tz: target.z, enemyId: target.id,
-          });
-          const r = hitEnemy(target, 1, false);
-          return sendJson(res, 200, {
-            ok: true, action, hits: [r], player: publicPlayer(p),
-            loot: lootView(inst.members.get(p.accountKey)), profile: p.profile,
-          });
+        if (now - mp.lastThrowAt < THROW_INTERVAL_MS) {
+          return sendJson(res, 429, { ok: false, error: '投げる間隔が短すぎるよ' });
         }
-
-        const skillIdx = action === 'skill1' ? 0 : action === 'skill2' ? 1 : -1;
-        if (skillIdx < 0) return sendJson(res, 400, { ok: false, error: 'そのアクションはないよ' });
-        const skill = cls.skills[skillIdx];
-        const lastAt = p.skillAt[skill.id] || 0;
-        if (now - lastAt < skill.cdMs) {
-          return sendJson(res, 429, {
-            ok: false, error: `${skill.name}はあと${Math.ceil((skill.cdMs - (now - lastAt)) / 1000)}秒`,
-            cdRemainMs: skill.cdMs - (now - lastAt),
-          });
-        }
-        if (p.mp < skill.mp) return sendJson(res, 409, { ok: false, error: 'MPが足りないよ' });
-        const hits = [];
-        let note = '';
-        // 効果ごとに前提チェック（不発でMP/CDを消費しない）
-        if (skill.id === 'cleave' || skill.id === 'frost') {
-          const around = enemies.filter((e) => Math.hypot(e.x - p.x, e.z - p.z) <= 5.5);
-          if (!around.length) return sendJson(res, 400, { ok: false, error: '周囲に敵がいないよ' });
-          p.mp -= skill.mp; p.skillAt[skill.id] = now;
-          for (const e of around) {
-            if (skill.id === 'frost') e.slowUntil = now + 4000;
-            hits.push(hitEnemy(e, skill.id === 'cleave' ? 1.7 : 1.1, false));
-          }
-        } else if (skill.id === 'taunt') {
-          p.mp -= skill.mp; p.skillAt[skill.id] = now;
-          p.shieldUntil = now + 8000;
-          for (const e of enemies) {
-            if (Math.hypot(e.x - p.x, e.z - p.z) <= 15) {
-              e.tauntKey = p.accountKey; e.tauntUntil = now + 8000;
-            }
-          }
-          note = '敵の狙いを集めた！8秒間ダメージ半減';
-        } else if (skill.id === 'fireball' || skill.id === 'backstab') {
-          const target = nearest(st.range + 1.2);
-          if (!target) return sendJson(res, 400, { ok: false, error: '射程内に敵がいないよ' });
-          p.mp -= skill.mp; p.skillAt[skill.id] = now;
-          p.ry = Math.atan2(target.x - p.x, target.z - p.z);
-          if (skill.id === 'fireball') {
-            const around = enemies.filter((e) => Math.hypot(e.x - target.x, e.z - target.z) <= 4.2);
-            for (const e of around) hits.push(hitEnemy(e, e.id === target.id ? 2.2 : 1.4, false));
-          } else {
-            hits.push(hitEnemy(target, 2.6, true));
-          }
-        } else if (skill.id === 'heal' || skill.id === 'revive') {
-          p.mp -= skill.mp; p.skillAt[skill.id] = now;
-          const healAmt = Math.round(45 + p.profile.level * 6 + p.profile.gear.weapon * 4);
-          let revived = null;
-          if (skill.id === 'revive') {
-            for (const [key] of inst.members) {
-              const mp = playerByAccount(key);
-              if (mp && mp.instanceId === inst.id && mp.downed) { revived = mp; break; }
-            }
-            if (revived) {
-              revived.downed = false;
-              revived.hp = Math.round(revived.maxHp * 0.5);
-              revived.x = p.x + 1; revived.z = p.z + 1;
-              if (!isWalkable(inst, revived.x, revived.z)) { revived.x = p.x; revived.z = p.z; }
-              broadcastInstance(inst, 'revived', { player: publicPlayer(revived), by: p.name });
-              note = `${revived.name} を起こした！`;
-            }
-          }
-          for (const { player: mp } of aliveMembers(inst)) {
-            const amt = skill.id === 'revive' && !revived ? healAmt * 2 : healAmt;
-            mp.hp = Math.min(mp.maxHp, mp.hp + amt);
-            broadcastInstance(inst, 'healed', {
-              playerId: mp.id, amount: amt, hp: Math.ceil(mp.hp), maxHp: mp.maxHp,
-            });
-          }
-          if (!note) note = skill.id === 'revive' ? '大回復した！' : 'パーティを回復した！';
-        } else if (skill.id === 'smoke') {
-          p.mp -= skill.mp; p.skillAt[skill.id] = now;
-          p.smokeUntil = now + 6000;
-          note = '煙幕！6秒間狙われない';
-        }
-        broadcastInstance(inst, 'skill', {
-          playerId: p.id, classId: cls.id, skillId: skill.id,
-          icon: skill.icon, name: skill.name, x: p.x, z: p.z,
-        });
-        broadcastInstance(inst, 'playerHp', { player: publicPlayer(p) });
+        // 狙いは半径1.3まで（超えたらクランプ）、パワーは0..1
+        const aimR = Math.hypot(aimX, aimY);
+        if (aimR > 1.3) { aimX *= 1.3 / aimR; aimY *= 1.3 / aimR; }
+        power = Math.max(0, Math.min(1, power));
+        const sigma = SIGMA_OVERRIDE !== null
+          ? SIGMA_OVERRIDE : 0.035 + Math.abs(power - 0.7) * 0.25;
+        mp.lastThrowAt = now;
+        const dart = landing(aimX, aimY, sigma);
+        const result = await applyDart(match, mp, dart);
+        broadcastDart(match, mp, dart, p.id);
+        if (match.status === 'finished') broadcastMatch(match, p.id);
         return sendJson(res, 200, {
-          ok: true, action, skill: skill.id, hits, note,
-          player: publicPlayer(p),
-          loot: lootView(inst.members.get(p.accountKey)), profile: p.profile,
+          ok: true, dart, bust: result.bust, match: matchView(match),
         });
       }
 
-      // ---- 消耗品を使う ----
-      if (pathname === '/api/item/use') {
-        const item = CONSUMABLE_MAP.get(body.itemId);
-        if (!item || item.id === 'smoke') {
-          return sendJson(res, 400, { ok: false, error: '煙玉は帰還ボタンから使ってね' });
-        }
-        if ((p.profile.consumables[item.id] || 0) < 1) {
-          return sendJson(res, 409, { ok: false, error: `${item.name}を持っていないよ` });
-        }
-        if (p.downed) return sendJson(res, 409, { ok: false, error: '倒れている間は使えないよ' });
-        p.profile.consumables[item.id]--;
-        if (item.id === 'potion') p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * 0.45));
-        if (item.id === 'elixir') { p.hp = p.maxHp; p.mp = 100; }
-        await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
-        broadcastScope(p, 'playerHp', { player: publicPlayer(p) });
-        return sendJson(res, 200, { ok: true, profile: p.profile, player: publicPlayer(p) });
-      }
-
-      // ---- 装備強化（素材のみ・コイン不可・txId冪等） ----
-      if (pathname === '/api/gear/upgrade') {
-        const gear = GEAR_MAP.get(body.gearId);
-        if (!gear) return sendJson(res, 400, { ok: false, error: 'その装備はないよ' });
-        const txId = validTxId(body.txId);
-        if (!txId) return sendJson(res, 400, { ok: false, error: 'txId が必要だよ' });
-        const fingerprint = 'gear:' + gear.id;
-        const out = await withAccountLock(p.accountKey, async () => {
-          const replay = await txReplay(txId, p.accountKey, p.discordId, 'gear', fingerprint);
-          if (replay && replay.conflict) return { status: 409, data: { ok: false, error: 'その取引IDはもう使われているよ。もう一度試してね' } };
-          if (replay && replay.dup) return { status: 200, data: replay.dup };
-          const cur = p.profile.gear[gear.id];
-          if (cur >= gear.maxLv) return { status: 409, data: { ok: false, error: 'もう最大レベルだよ' } };
-          const cost = gearCost(cur + 1);
-          for (const k of ['screw', 'sparkle', 'gem']) {
-            if (p.profile.materials[k] < cost[k]) {
-              const meta = MATERIALS.find((m) => m.id === k);
-              return {
-                status: 400,
-                data: {
-                  ok: false,
-                  error: `${meta.icon} ${meta.name}が足りないよ（${p.profile.materials[k]}/${cost[k]}）ダンジョンで集めよう`,
-                  profile: p.profile,
-                },
-              };
-            }
-          }
-          for (const k of ['screw', 'sparkle', 'gem']) p.profile.materials[k] -= cost[k];
-          p.profile.gear[gear.id] = cur + 1;
-          const ratio = p.maxHp > 0 ? p.hp / p.maxHp : 1;
-          p.maxHp = statsOf(p).maxHp;
-          if (!p.downed) p.hp = Math.max(1, Math.round(p.maxHp * ratio));
-          const view = await balanceView(p);
-          const result = {
-            ok: true, gearId: gear.id, gearLv: cur + 1, cost,
-            profile: JSON.parse(JSON.stringify(p.profile)), ...view,
-          };
-          // コイン増減なし（delta 0）でも台帳に残して再起動後も冪等にする
-          if (p.discordId) {
-            await applyCoins(p, 0, 'gear', `${gear.name}をLv${cur + 1}に強化（素材のみ）`,
-              txId, result, fingerprint);
-          }
-          txResults.set(txId, { accountKey: p.accountKey, kind: 'gear', fingerprint, result });
-          await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
-          return { status: 200, data: result };
-        });
-        return sendJson(res, out.status, out.data);
-      }
-
-      // ---- 消耗品・衣装の購入（コイン・txId冪等） ----
+      // ---- カスタマイズ購入（コイン・txId冪等。所有済みは装備切替） ----
       if (pathname === '/api/shop/buy') {
-        const item = CONSUMABLE_MAP.get(body.itemId);
-        const cosmetic = COSMETIC_MAP.get(body.itemId);
-        const target = item || cosmetic;
-        if (!target) return sendJson(res, 400, { ok: false, error: 'その商品はないよ' });
+        const found = findShopItem(body.itemId, body.kind);
+        if (!found) return sendJson(res, 400, { ok: false, error: 'その商品はないよ' });
+        const { kind, item } = found;
         const txId = validTxId(body.txId);
         if (!txId) return sendJson(res, 400, { ok: false, error: 'txId が必要だよ' });
-        const kind = item ? 'consumable' : 'cosmetic';
-        const fingerprint = kind + ':' + target.id;
+        const ownedKey = kind === 'skin' ? 'ownedSkins'
+          : kind === 'flight' ? 'ownedFlights' : 'ownedBoards';
+        const fingerprint = 'darts_shop:' + kind + ':' + item.id;
         const out = await withAccountLock(p.accountKey, async () => {
-          const replay = await txReplay(txId, p.accountKey, p.discordId, kind, fingerprint);
+          const replay = await txReplay(txId, p.accountKey, p.discordId, 'darts_shop', fingerprint);
           if (replay && replay.conflict) return { status: 409, data: { ok: false, error: 'その取引IDはもう使われているよ。もう一度試してね' } };
           if (replay && replay.dup) return { status: 200, data: replay.dup };
-          if (cosmetic && p.profile.cosmetics.includes(cosmetic.id)) {
-            // 所有済みは着替えとして扱う（課金なし）
-            if (cosmetic.color) { p.profile.color = cosmetic.color; p.color = cosmetic.color; }
-            if (cosmetic.hat) p.profile.hat = cosmetic.hat;
+          if (p.profile.darts[ownedKey].includes(item.id)) {
+            // 所有済みは装備切替として扱う（課金なし）
+            p.profile.darts[kind] = item.id;
             await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
-            broadcastScope(p, 'playerHp', { player: publicPlayer(p) });
+            syncMatchCustom(p);
             const view = await balanceView(p);
-            return { status: 200, data: { ok: true, owned: true, profile: p.profile, player: publicPlayer(p), ...view } };
-          }
-          const before = await balanceView(p);
-          if (before.balance < target.price) {
             return {
-              status: 400,
-              data: { ok: false, error: `コインが足りないよ（${before.balance}/${target.price}）`, ...before },
+              status: 200,
+              data: { ok: true, owned: true, itemId: item.id, kind, profile: p.profile, ...view },
             };
           }
-          if (item) {
-            p.profile.consumables[item.id] = Math.min(99, (p.profile.consumables[item.id] || 0) + 1);
-          } else {
-            p.profile.cosmetics.push(cosmetic.id);
-            if (cosmetic.color) { p.profile.color = cosmetic.color; p.color = cosmetic.color; }
-            if (cosmetic.hat) p.profile.hat = cosmetic.hat;
+          const before = await balanceView(p);
+          if (before.balance < item.price) {
+            return {
+              status: 400,
+              data: { ok: false, error: `コインが足りないよ（${before.balance}/${item.price}）`, ...before },
+            };
           }
+          p.profile.darts[ownedKey].push(item.id);
+          p.profile.darts[kind] = item.id;
           const result = {
-            ok: true, itemId: target.id, price: target.price,
+            ok: true, itemId: item.id, kind, price: item.price,
             profile: JSON.parse(JSON.stringify(p.profile)),
-            balance: before.balance - target.price,
-            pendingDelta: before.pendingDelta - (p.discordId ? target.price : 0),
+            balance: before.balance - item.price,
+            pendingDelta: before.pendingDelta - (p.discordId ? item.price : 0),
           };
-          const applied = await applyCoins(p, -target.price, kind,
-            `${target.name}を購入`, txId, result, fingerprint);
+          const applied = await applyCoins(p, -item.price, 'darts_shop',
+            `${item.name}を購入`, txId, result, fingerprint);
           if (!applied) return { status: 409, data: { ok: false, error: 'その取引IDはもう使われているよ。もう一度試してね' } };
-          txResults.set(txId, { accountKey: p.accountKey, kind, fingerprint, result });
+          txResults.set(txId, { accountKey: p.accountKey, kind: 'darts_shop', fingerprint, result });
           await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
-          broadcastScope(p, 'playerHp', { player: publicPlayer(p) });
-          result.player = publicPlayer(p);
+          syncMatchCustom(p);
           return { status: 200, data: result };
         });
         return sendJson(res, out.status, out.data);
+      }
+      // ---- 装備切替（所有済みのみ・課金なし） ----
+      if (pathname === '/api/darts/equip') {
+        const kind = ['skin', 'flight', 'board'].includes(body.kind) ? body.kind : null;
+        if (!kind) return sendJson(res, 400, { ok: false, error: 'kind は skin/flight/board だよ' });
+        const found = findShopItem(body.itemId, kind);
+        if (!found || found.kind !== kind) {
+          return sendJson(res, 400, { ok: false, error: 'そのアイテムはないよ' });
+        }
+        const ownedKey = kind === 'skin' ? 'ownedSkins'
+          : kind === 'flight' ? 'ownedFlights' : 'ownedBoards';
+        if (!p.profile.darts[ownedKey].includes(found.item.id)) {
+          return sendJson(res, 409, { ok: false, error: 'まだ持っていないよ。ショップで買ってね' });
+        }
+        p.profile.darts[kind] = found.item.id;
+        await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
+        syncMatchCustom(p);
+        return sendJson(res, 200, { ok: true, profile: p.profile });
       }
 
       return sendJson(res, 404, { ok: false, error: 'not found' });
@@ -2288,7 +1787,7 @@ const server = http.createServer(async (req, res) => {
         if (err) {
           if (rel === 'index.html') {
             res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-            return res.end('<!DOCTYPE html><html lang="ja"><meta charset="utf-8"><title>よりみちダンジョン</title><body style="font-family:sans-serif;text-align:center;padding:40px">⚔️ よりみちダンジョン 準備中…</body></html>');
+            return res.end('<!DOCTYPE html><html lang="ja"><meta charset="utf-8"><title>よりみちダーツ</title><body style="font-family:sans-serif;text-align:center;padding:40px">🎯 よりみちダーツ 準備中…</body></html>');
           }
           res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
           return res.end('not found');
@@ -2314,10 +1813,22 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+// 装備変更を試合中の表示へ反映
+function syncMatchCustom(p) {
+  const match = activeMatchOf(p.accountKey);
+  if (!match) return;
+  const mp = match.players.find((o) => o.key === p.accountKey);
+  if (!mp) return;
+  mp.skin = p.profile.darts.skin;
+  mp.flight = p.profile.darts.flight;
+  mp.board = p.profile.darts.board;
+  broadcastMatch(match);
+}
+
 if (require.main === module) {
-  server.listen(PORT, () => console.log(`yorimichi-dungeon listening on http://localhost:${PORT}`));
+  server.listen(PORT, () => console.log(`yorimichi-darts listening on http://localhost:${PORT}`));
 }
 module.exports = {
-  server, players, parties, instances, CATALOG, APP_VERSION, maintenance,
-  normalizeProfile, defaultProfile, generateFloor, gearCost,
+  server, players, matches, CATALOG, APP_VERSION, maintenance,
+  normalizeProfile, defaultProfile, scoreDart, aimFor, BOARD_ORDER,
 };
