@@ -1,30 +1,28 @@
-// よりみちクリーン - 3D清掃・修理ゲーム（依存ゼロNode.js >=18）
+// よりみちダンジョン - 3Dダンジョン＋パーティゲーム（依存ゼロNode.js >=18）
 // 静的配信 + SSEマルチ + POST受信。Discordログイン設定済み環境では
 // ログイン必須（名前はDiscord表示名固定）、未設定環境ではゲスト入室可。
 // コイン残高の正本はDiscord Bot側 economy。ここではTursoに
 // 「確定残高＋未同期台帳」を持ち、Botが /api/coin-sync/* で同期する。
-// 道具強化はコインでは買えず、仕事で得る特殊素材（ねじ／きらめき）のみ。
-// コインの使い道は衣装・見た目アイテムだけ。秘密情報はログ・応答に出さない。
+// 戦闘・ドロップ・換金はすべてサーバー権威。クライアント申告の
+// ダメージやドロップは受け付けない。武器・防具・ランタンの強化は
+// ゲーム内素材のみ（コイン不可）。コインの使い道は衣装・消耗品。
+// 旧「よりみちクリーン」のセーブ（コイン・素材・レベル・衣装・旧RPキー）
+// はそのまま読み込める（state追加キーのみ、旧キーは壊さない）。
+// 秘密情報はログ・応答に出さない。
 'use strict';
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const RP = require('./rp');
 
 const PORT = process.env.PORT || 3000;
 const PUBLIC = path.join(__dirname, 'public');
-const WORLD_RADIUS = 110;
-const MAX_SPEED = 14; // ダッシュ上限 u/s
-const JOB_TARGET_PER_DISTRICT = 7;
-const REQUEST_MAX = 3;
-const GAUGE_MAX = 100;
-const GAUGE_BONUS_COINS = 200;
+const TOWN_RADIUS = 58;
+const MAX_SPEED = 13; // ダッシュ上限 u/s
 const COLORS = ['#55D6F5', '#FF8FAB', '#FFD166', '#8CE99A', '#B197FC', '#FFA94D', '#F1F3F5', '#63E6BE'];
 // デプロイのたびに上げる。開いている古いページは heartbeat / health の
 // version と比べて「アップデートしました。再読み込みしてください」を出す。
-const APP_VERSION = process.env.CLEAN_APP_VERSION || '2026.12.16-4';
-// 役職任命できる管理者（Discord ID）。環境変数で差し替え可（テスト用）。
+const APP_VERSION = process.env.CLEAN_APP_VERSION || '2026.12.16-dungeon1';
 const ADMIN_DISCORD_ID = (process.env.CLEAN_ADMIN_DISCORD_ID || '1113729501692698644').trim();
 const isAdminPlayer = (p) => !!(p && p.discordId && String(p.discordId) === ADMIN_DISCORD_ID);
 // メンテナンス状態。環境変数で初期ON、管理APIで実行中にON/OFFできる。
@@ -41,144 +39,144 @@ function envNum(name, def) {
   const n = Number(process.env[name]);
   return Number.isFinite(n) && n > 0 ? n : def;
 }
-const DURATION_SCALE = envNum('CLEAN_DURATION_SCALE', 1);
 const SPEED_MULT = envNum('CLEAN_SPEED_MULT', 1);
-const TICK_MS = envNum('CLEAN_TICK_MS', 5000);
-// RP用の調整環境変数（テストで短縮する。本番では通常未設定）
-const ROLE_COOLDOWN_MS = envNum('CLEAN_ROLE_COOLDOWN_MS', RP.ROLE_CHANGE_COOLDOWN_MS);
-const WANTED_DECAY_MS = envNum('CLEAN_WANTED_DECAY_MS', RP.WANTED.decayMsPerStar);
-const JAIL_MS_PER_STAR = envNum('CLEAN_JAIL_MS_PER_STAR', RP.WANTED.jailMsPerStar);
-const JAIL_LABOR_MS = envNum('CLEAN_JAIL_LABOR_MS', 15000);
-const NPC_TICK_MS = envNum('CLEAN_NPC_TICK_MS', 500);
-const POLICE_NPC_SPEED = envNum('CLEAN_POLICE_NPC_SPEED', 11.5);
-const POLICE_NPC_ON = !/^(0|off|false)$/i.test((process.env.CLEAN_POLICE_NPC || '').trim());
-const POLICE_EVENT_INTERVAL_MS = envNum('CLEAN_POLICE_EVENT_INTERVAL_MS', 0);
-const PATROL_INTERVAL_MS = envNum('CLEAN_PATROL_INTERVAL_MS', RP.POLICE.patrolIntervalMs);
-const PICKPOCKET_COOLDOWN_MS = envNum('CLEAN_PICKPOCKET_COOLDOWN_MS', RP.CRIMES.pickpocket.cooldownMs);
-function rpForceSuccess() { return /^(1|true|on)$/i.test((process.env.CLEAN_RP_FORCE_SUCCESS || '').trim()); }
-function rpForceFail() { return /^(1|true|on)$/i.test((process.env.CLEAN_RP_FORCE_FAIL || '').trim()); }
-function rpRoll(rate) {
-  if (rpForceSuccess()) return true;
-  if (rpForceFail()) return false;
-  return Math.random() < rate;
-}
-function rpWitnessRoll(rate) {
-  if (/^(1|true|on)$/i.test((process.env.CLEAN_RP_FORCE_WITNESS || '').trim())) return true;
-  if (/^(1|true|on)$/i.test((process.env.CLEAN_RP_FORCE_NO_WITNESS || '').trim())) return false;
-  if (rpForceFail()) return true;
-  return Math.random() < rate;
-}
+const DMG_MULT = envNum('CLEAN_DMG_MULT', 1); // プレイヤー与ダメ倍率（テスト用）
+const ENEMY_DMG_MULT = envNum('CLEAN_ENEMY_DMG_MULT', 1); // 敵与ダメ倍率（テスト用）
+const ENEMY_TICK_MS = envNum('CLEAN_ENEMY_TICK_MS', 250);
+const MAX_FLOOR = 10;
+const PARTY_MAX = 4;
+const GRID_W = 34;
+const GRID_H = 34;
+const TILE = 2.2;
 
 // ================= カタログ =================
-// 区画: 住宅街（北西）・商店街（北東）・公園（南西）・駅前（南東）。北は -z。
-const DISTRICTS = [
-  { id: 'residential', name: '住宅街', x: -55, z: -55, radius: 42, color: '#8CE99A' },
-  { id: 'shopping', name: '商店街', x: 55, z: -55, radius: 42, color: '#FFD166' },
-  { id: 'park', name: '公園', x: -55, z: 55, radius: 42, color: '#63E6BE' },
-  { id: 'station', name: '駅前', x: 55, z: 55, radius: 42, color: '#55D6F5' },
+// 職業: いつでも変更可。skill1/skill2 はサーバー側で効果・CD・MPを検証する。
+const CLASSES = [
+  {
+    id: 'warrior', name: '戦士', icon: '⚔️', color: '#FF8FAB',
+    desc: '前線で敵を引きつける壁役。HPと防御が高く、範囲斬りが得意',
+    hp: 190, atk: 16, range: 3.4, atkCdMs: 650, speed: 8.2,
+    skills: [
+      { id: 'cleave', name: '回転斬り', icon: '🌀', mp: 18, cdMs: 6000, desc: '周囲の敵全員に大ダメージ' },
+      { id: 'taunt', name: '挑発＋鉄壁', icon: '🛡️', mp: 14, cdMs: 12000, desc: '敵の狙いを集め、8秒間ダメージ半減' },
+    ],
+  },
+  {
+    id: 'mage', name: '魔法使い', icon: '🔮', color: '#B197FC',
+    desc: '遠距離から高火力。HPは低いので立ち位置が大事',
+    hp: 115, atk: 22, range: 13, atkCdMs: 900, speed: 8.0,
+    skills: [
+      { id: 'fireball', name: 'ファイアボール', icon: '🔥', mp: 22, cdMs: 7000, desc: '対象とその周囲を爆発させる' },
+      { id: 'frost', name: 'フロストノヴァ', icon: '❄️', mp: 18, cdMs: 11000, desc: '周囲の敵を凍らせて遅くする' },
+    ],
+  },
+  {
+    id: 'healer', name: '回復役', icon: '🌿', color: '#8CE99A',
+    desc: 'パーティの生命線。回復と蘇生で全滅を防ぐ',
+    hp: 135, atk: 13, range: 11, atkCdMs: 850, speed: 8.4,
+    skills: [
+      { id: 'heal', name: 'ヒール', icon: '💚', mp: 20, cdMs: 6000, desc: 'パーティ全員を回復する' },
+      { id: 'revive', name: 'リバイブ', icon: '✨', mp: 35, cdMs: 20000, desc: '倒れた仲間をその場で起こす（いなければ大回復）' },
+    ],
+  },
+  {
+    id: 'thief', name: '盗賊', icon: '🗡️', color: '#FFD166',
+    desc: '足が速く会心が高い。宝箱の罠を外し、財宝を多く見つける',
+    hp: 140, atk: 17, range: 3.2, atkCdMs: 480, speed: 9.4,
+    skills: [
+      { id: 'backstab', name: '急所突き', icon: '🎯', mp: 16, cdMs: 7000, desc: '単体に特大ダメージ（会心確定級）' },
+      { id: 'smoke', name: '煙幕', icon: '💨', mp: 14, cdMs: 14000, desc: '6秒間、敵に狙われなくなる' },
+    ],
+  },
+];
+const CLASS_MAP = new Map(CLASSES.map((c) => [c.id, c]));
+
+// 敵: kind melee=近接 / ranged=遠距離 / fast=高速 / tank=硬い / boss
+const ENEMY_TYPES = [
+  { id: 'slime', name: 'スライム', icon: '🟢', kind: 'melee', hp: 42, atk: 7, speed: 3.2, range: 2.2, atkCdMs: 1300, xp: 9, color: '#51CF66', scale: 0.9, minFloor: 1 },
+  { id: 'bat', name: 'ダンジョンバット', icon: '🦇', kind: 'fast', hp: 30, atk: 6, speed: 6.4, range: 2.0, atkCdMs: 900, xp: 10, color: '#845EF7', scale: 0.75, minFloor: 1 },
+  { id: 'skeleton', name: 'スケルトン', icon: '💀', kind: 'ranged', hp: 40, atk: 9, speed: 3.6, range: 11, atkCdMs: 2100, xp: 13, color: '#E9ECEF', scale: 1.0, minFloor: 2 },
+  { id: 'goblin', name: 'ゴブリン', icon: '👺', kind: 'melee', hp: 58, atk: 10, speed: 4.6, range: 2.2, atkCdMs: 1100, xp: 14, color: '#94D82D', scale: 0.95, minFloor: 2 },
+  { id: 'ghost', name: 'さまよう霊', icon: '👻', kind: 'ranged', hp: 52, atk: 12, speed: 4.2, range: 10, atkCdMs: 1900, xp: 18, color: '#A5D8FF', scale: 1.0, minFloor: 4 },
+  { id: 'golem', name: 'ストーンゴーレム', icon: '🗿', kind: 'tank', hp: 170, atk: 16, speed: 2.4, range: 2.8, atkCdMs: 1800, xp: 30, color: '#868E96', scale: 1.5, minFloor: 4 },
+  { id: 'darkmage', name: '闇の魔術師', icon: '🧙', kind: 'ranged', hp: 76, atk: 17, speed: 3.8, range: 12, atkCdMs: 2000, xp: 34, color: '#5F3DC4', scale: 1.05, minFloor: 6 },
+  { id: 'knight', name: '亡霊騎士', icon: '♞', kind: 'melee', hp: 150, atk: 20, speed: 4.4, range: 2.6, atkCdMs: 1200, xp: 42, color: '#495057', scale: 1.25, minFloor: 7 },
+  { id: 'boss5', name: '地下の守護者ガルド', icon: '👹', kind: 'boss', hp: 950, atk: 24, speed: 3.4, range: 3.4, atkCdMs: 1500, xp: 260, color: '#E8590C', scale: 2.3, minFloor: 5 },
+  { id: 'boss10', name: '深淵の王ヴェルム', icon: '👑', kind: 'boss', hp: 2100, atk: 34, speed: 3.8, range: 3.8, atkCdMs: 1400, xp: 650, color: '#862E9C', scale: 2.8, minFloor: 10 },
+];
+const ENEMY_MAP = new Map(ENEMY_TYPES.map((e) => [e.id, e]));
+
+// 装備強化: 素材のみ（コイン不可）。旧素材 screw/sparkle を引き継ぎ、
+// 深層素材 gem を追加。cost は次レベルへの素材コスト。
+const GEAR = [
+  { id: 'weapon', name: '武器', icon: '⚔️', desc: '攻撃力が上がる', maxLv: 10 },
+  { id: 'armor', name: '防具', icon: '🛡️', desc: '最大HPと防御が上がる', maxLv: 10 },
+  { id: 'lantern', name: 'ランタン', icon: '🏮', desc: 'ダンジョンの明かりが広がり、財宝を見つけやすくなる', maxLv: 10 },
+];
+const GEAR_MAP = new Map(GEAR.map((g) => [g.id, g]));
+function gearCost(nextLv) {
+  return {
+    screw: 6 + nextLv * 9,
+    sparkle: 5 + nextLv * 7,
+    gem: nextLv >= 6 ? (nextLv - 5) * 2 : 0,
+  };
+}
+const MATERIALS = [
+  { id: 'screw', name: '鉄のかけら', icon: '🔩' },
+  { id: 'sparkle', name: 'きらめき石', icon: '✨' },
+  { id: 'gem', name: '深層の宝石', icon: '💎' },
 ];
 
-// 仕事: category clean=清掃系（きらめき多め）/ repair=修理系（ねじ多め）。
-// toolReq は「そのランクを作業できる最低の道具」表示用。実際の判定は
-// 同カテゴリ道具の unlockRank 最大値 >= rank かどうか。
-// 報酬はランク出現率（1:40% 2:30% 3:18% 4:9% 5:3%）込みで平均約60コイン。
-const JOB_TYPES = [
-  { type: 'trash', label: 'ゴミ拾い', icon: '🗑️', category: 'clean', rank: 1, rewardMin: 15, rewardMax: 35, durationSec: 6, mini: 'tap', toolReq: 'broom', levelReq: 1, xp: 5, gauge: 2, districts: ['residential', 'shopping', 'park', 'station'] },
-  { type: 'weed', label: '草むしり', icon: '🌿', category: 'clean', rank: 1, rewardMin: 18, rewardMax: 38, durationSec: 7, mini: 'hold', toolReq: 'broom', levelReq: 1, xp: 5, gauge: 2, districts: ['residential', 'park'] },
-  { type: 'bike', label: '自転車修理', icon: '🚲', category: 'repair', rank: 1, rewardMin: 20, rewardMax: 40, durationSec: 7, mini: 'timing', toolReq: 'screwdriver', levelReq: 1, xp: 6, gauge: 2, districts: ['residential', 'shopping', 'park', 'station'] },
-  { type: 'fence', label: 'フェンス修理', icon: '🪵', category: 'repair', rank: 1, rewardMin: 18, rewardMax: 36, durationSec: 7, mini: 'hold', toolReq: 'screwdriver', levelReq: 1, xp: 5, gauge: 2, districts: ['residential', 'park'] },
-  { type: 'window', label: '窓拭き', icon: '🪟', category: 'clean', rank: 2, rewardMin: 35, rewardMax: 65, durationSec: 9, mini: 'timing', toolReq: 'broom', levelReq: 1, xp: 9, gauge: 2, districts: ['residential', 'shopping', 'station'] },
-  { type: 'drain', label: '側溝掃除', icon: '🌊', category: 'clean', rank: 2, rewardMin: 40, rewardMax: 70, durationSec: 10, mini: 'hold', toolReq: 'broom', levelReq: 1, xp: 10, gauge: 3, districts: ['residential', 'shopping', 'park', 'station'] },
-  { type: 'bench', label: 'ベンチ修理', icon: '🪑', category: 'repair', rank: 2, rewardMin: 35, rewardMax: 65, durationSec: 9, mini: 'timing', toolReq: 'screwdriver', levelReq: 1, xp: 9, gauge: 2, districts: ['residential', 'shopping', 'park', 'station'] },
-  { type: 'sign', label: '看板修理', icon: '🪧', category: 'repair', rank: 2, rewardMin: 40, rewardMax: 75, durationSec: 10, mini: 'timing', toolReq: 'screwdriver', levelReq: 1, xp: 11, gauge: 2, districts: ['shopping', 'station'] },
-  { type: 'graffiti', label: '落書き消し', icon: '🎨', category: 'clean', rank: 3, rewardMin: 60, rewardMax: 105, durationSec: 12, mini: 'timing', toolReq: 'vacuum', levelReq: 3, xp: 15, gauge: 3, districts: ['shopping', 'station'] },
-  { type: 'fountain', label: '噴水掃除', icon: '⛲', category: 'clean', rank: 3, rewardMin: 65, rewardMax: 110, durationSec: 13, mini: 'hold', toolReq: 'vacuum', levelReq: 3, xp: 16, gauge: 4, districts: ['park', 'station'] },
-  { type: 'snow', label: '雪かき', icon: '❄️', category: 'clean', rank: 3, rewardMin: 55, rewardMax: 100, durationSec: 12, mini: 'tap', toolReq: 'vacuum', levelReq: 3, xp: 14, gauge: 3, districts: ['residential', 'station'] },
-  { type: 'lamp', label: '街灯交換', icon: '💡', category: 'repair', rank: 3, rewardMin: 70, rewardMax: 120, durationSec: 12, mini: 'timing', toolReq: 'powertool', levelReq: 3, xp: 17, gauge: 3, districts: ['residential', 'shopping', 'park', 'station'] },
-  { type: 'busstop', label: 'バス停修理', icon: '🚏', category: 'repair', rank: 3, rewardMin: 65, rewardMax: 115, durationSec: 13, mini: 'timing', toolReq: 'powertool', levelReq: 3, xp: 16, gauge: 3, districts: ['residential', 'station'] },
-  { type: 'wallwash', label: '外壁洗浄', icon: '🏢', category: 'clean', rank: 4, rewardMin: 100, rewardMax: 170, durationSec: 15, mini: 'hold', toolReq: 'vacuum', levelReq: 5, xp: 24, gauge: 4, districts: ['shopping', 'station'] },
-  { type: 'pipe', label: '水道管修理', icon: '🔧', category: 'repair', rank: 4, rewardMin: 110, rewardMax: 190, durationSec: 16, mini: 'timing', toolReq: 'powertool', levelReq: 5, xp: 28, gauge: 4, districts: ['residential', 'shopping', 'park', 'station'] },
-  { type: 'highwindow', label: '高所窓拭き', icon: '🏙️', category: 'clean', rank: 5, rewardMin: 220, rewardMax: 420, durationSec: 18, mini: 'timing', toolReq: 'pressure', levelReq: 7, xp: 40, gauge: 4, districts: ['shopping', 'station'] },
-  { type: 'elevator', label: 'エレベーター点検', icon: '🛗', category: 'repair', rank: 5, rewardMin: 260, rewardMax: 500, durationSec: 20, mini: 'timing', toolReq: 'protool', levelReq: 7, xp: 48, gauge: 4, districts: ['station'] },
+// 消耗品: コインで買える（強化ではない）。
+const CONSUMABLES = [
+  { id: 'potion', name: '回復ポーション', icon: '🧪', price: 120, desc: 'HPを45%回復する' },
+  { id: 'elixir', name: 'エリクサー', icon: '🍶', price: 300, desc: 'HPとMPを全回復する' },
+  { id: 'smoke', name: '帰還の煙玉', icon: '🎆', price: 500, desc: 'ダンジョンのどこからでも財宝を持って帰還できる' },
 ];
-const JOB_TYPE_MAP = new Map(JOB_TYPES.map((j) => [j.type, j]));
-const RANK_WEIGHTS = [40, 30, 18, 9, 3]; // rank1..5
+const CONSUMABLE_MAP = new Map(CONSUMABLES.map((c) => [c.id, c]));
 
-// 道具: price はコインではなく特殊素材コスト {screw: ねじ, sparkle: きらめき}。
-// 初期道具は price 0/0 で最初から所有。speedPct はカテゴリ内最良品のみ加算。
-const TOOLS = [
-  { id: 'broom', name: 'ほうき', icon: '🧹', category: 'clean', price: { screw: 0, sparkle: 0 }, desc: '清掃の基本。ランク2まで作業できる', speedPct: 0, unlockRank: 2 },
-  { id: 'vacuum', name: '掃除機', icon: '🌀', category: 'clean', price: { screw: 12, sparkle: 20 }, desc: '清掃ランク4まで解放・作業15%速い', speedPct: 15, unlockRank: 4 },
-  { id: 'pressure', name: '高圧洗浄機', icon: '💦', category: 'clean', price: { screw: 30, sparkle: 60 }, desc: '清掃ランク5まで解放・作業30%速い', speedPct: 30, unlockRank: 5 },
-  { id: 'screwdriver', name: 'ドライバー', icon: '🪛', category: 'repair', price: { screw: 0, sparkle: 0 }, desc: '修理の基本。ランク2まで作業できる', speedPct: 0, unlockRank: 2 },
-  { id: 'powertool', name: '電動工具', icon: '🔩', category: 'repair', price: { screw: 25, sparkle: 8 }, desc: '修理ランク4まで解放・作業15%速い', speedPct: 15, unlockRank: 4 },
-  { id: 'protool', name: 'プロ工具セット', icon: '🧰', category: 'repair', price: { screw: 70, sparkle: 25 }, desc: '修理ランク5まで解放・作業30%速い', speedPct: 30, unlockRank: 5 },
-  { id: 'gloves', name: '手袋', icon: '🧤', category: 'gear', price: { screw: 0, sparkle: 0 }, desc: '作業の基本装備', speedPct: 0, unlockRank: 1 },
-  { id: 'workwear', name: '作業服', icon: '🦺', category: 'gear', price: { screw: 8, sparkle: 12 }, desc: '全作業が10%速くなる', speedPct: 10, unlockRank: 1 },
-  { id: 'progear', name: 'プロ装備', icon: '⛑️', category: 'gear', price: { screw: 25, sparkle: 40 }, desc: '全作業が20%速くなる', speedPct: 20, unlockRank: 1 },
-];
-const TOOL_MAP = new Map(TOOLS.map((t) => [t.id, t]));
-const INITIAL_TOOLS = TOOLS.filter((t) => t.price.screw === 0 && t.price.sparkle === 0).map((t) => t.id);
-
-// 衣装・見た目: こちらだけコインで買える（強化には使えない）。
+// 衣装・見た目: コインで買える（旧カタログを引き継ぎ＋冒険者風を追加）。
 const COSMETICS = [
   { id: 'color_mint', name: 'ミントカラー', icon: '🎨', price: 300, desc: '服の色をミントに変える', color: '#63E6BE' },
   { id: 'color_pink', name: 'さくらピンク', icon: '🌸', price: 300, desc: '服の色をさくらピンクに変える', color: '#FF8FAB' },
   { id: 'color_gold', name: 'ゴールド', icon: '✨', price: 1500, desc: '服の色をゴールドに変える', color: '#FFD166' },
+  { id: 'color_abyss', name: '深淵パープル', icon: '🌌', price: 2500, desc: '服の色を深淵パープルに変える', color: '#845EF7' },
   { id: 'hat_straw', name: '麦わら帽子', icon: '👒', price: 600, desc: '麦わら帽子をかぶる', hat: 'straw' },
   { id: 'hat_cap', name: 'キャップ', icon: '🧢', price: 800, desc: 'キャップをかぶる', hat: 'cap' },
   { id: 'hat_crown', name: '王冠', icon: '👑', price: 5000, desc: '王冠をかぶる', hat: 'crown' },
 ];
 const COSMETIC_MAP = new Map(COSMETICS.map((c) => [c.id, c]));
 
-// ================= 街RPスポット =================
-// 実物の建物・人物として置く場所（マーカーなし）。クライアントは
-// カタログの rpSpots を使って同じ場所にプロップを建てる。
-const RP_SPOTS = {
-  cafe: { x: 55, z: -45.5, district: 'shopping' },
-  cafeTables: [
-    { id: 'cafe1', x: 50, z: -48.5 }, { id: 'cafe2', x: 53, z: -42.5 },
-    { id: 'cafe3', x: 57, z: -42.5 }, { id: 'cafe4', x: 60, z: -48.5 },
-  ],
-  depot: { x: -10, z: 13 },
-  recipients: [
-    { id: 'rec1', district: 'residential', houseX: -63, houseZ: -47, x: -60.2, z: -49.8, roof: '#C65D4E', color: '#C65D4E' },
-    { id: 'rec2', district: 'residential', houseX: -47, houseZ: -63, x: -49.8, z: -60.2, roof: '#4E6B8A', color: '#4E6B8A' },
-    { id: 'rec3', district: 'shopping', houseX: 40, houseZ: -46, x: 43, z: -48.5, roof: '#FF8FAB', color: '#FF8FAB' },
-    { id: 'rec4', district: 'shopping', houseX: 70, houseZ: -46, x: 67, z: -48.5, roof: '#E8B93E', color: '#E8B93E' },
-    { id: 'rec5', district: 'park', houseX: -63, houseZ: 47, x: -60.2, z: 49.8, roof: '#5C7A4E', color: '#5C7A4E' },
-    { id: 'rec6', district: 'park', houseX: -47, houseZ: 63, x: -49.8, z: 60.2, roof: '#7A5A8C', color: '#7A5A8C' },
-    { id: 'rec7', district: 'station', houseX: 63, houseZ: 47, x: 60.2, z: 49.8, roof: '#FFA94D', color: '#FFA94D' },
-    { id: 'rec8', district: 'station', houseX: 47, houseZ: 63, x: 49.8, z: 60.2, roof: '#2A9D8F', color: '#2A9D8F' },
-  ],
-  burglaryHouses: [
-    { id: 'house1', district: 'residential', houseX: -68, houseZ: -58, x: -64.5, z: -57 },
-    { id: 'house2', district: 'residential', houseX: -58, houseZ: -68, x: -57, z: -64.5 },
-    { id: 'house3', district: 'residential', houseX: -42, houseZ: -58, x: -45.5, z: -57 },
-    { id: 'house4', district: 'residential', houseX: -58, houseZ: -42, x: -57, z: -45.5 },
-  ],
-  robberyShops: [
-    { id: 'shop1', district: 'shopping', houseX: 43, houseZ: -58, x: 46.5, z: -57, sign: '🍞 パン屋' },
-    { id: 'shop2', district: 'shopping', houseX: 55, houseZ: -68, x: 55, z: -64.5, sign: '🍰 ケーキ屋' },
-    { id: 'shop3', district: 'shopping', houseX: 67, houseZ: -58, x: 63.5, z: -57, sign: '🍜 ラーメン' },
-  ],
-  fence: { x: 72, z: -42, district: 'shopping' },
-  jail: { x: 40, z: 62, buildingX: 35, buildingZ: 67, releaseX: 45, releaseZ: 57, district: 'station' },
+// レアドロップ／財宝図鑑: 持ち帰ると図鑑に登録され、換金価値も付く。
+const TREASURES = [
+  { id: 'copper_coin', name: '古い銅貨', icon: '🪙', rarity: 'common', value: 40, minFloor: 1 },
+  { id: 'silver_spoon', name: '銀のスプーン', icon: '🥄', rarity: 'common', value: 70, minFloor: 1 },
+  { id: 'amber', name: '琥珀のかけら', icon: '🟠', rarity: 'common', value: 90, minFloor: 1 },
+  { id: 'jade', name: '翡翠の勾玉', icon: '🟢', rarity: 'rare', value: 180, minFloor: 2 },
+  { id: 'pearl', name: '大粒の真珠', icon: '🦪', rarity: 'rare', value: 240, minFloor: 3 },
+  { id: 'gold_chalice', name: '金の聖杯', icon: '🏆', rarity: 'rare', value: 360, minFloor: 4 },
+  { id: 'ruby', name: '真紅のルビー', icon: '♦️', rarity: 'epic', value: 650, minFloor: 5 },
+  { id: 'sapphire', name: '蒼穹のサファイア', icon: '🔷', rarity: 'epic', value: 800, minFloor: 6 },
+  { id: 'moonstone', name: '月長石の首飾り', icon: '🌙', rarity: 'epic', value: 1000, minFloor: 7 },
+  { id: 'dragon_scale', name: '竜の鱗', icon: '🐉', rarity: 'legend', value: 1800, minFloor: 8 },
+  { id: 'star_fragment', name: '星のかけら', icon: '⭐', rarity: 'legend', value: 2600, minFloor: 9 },
+  { id: 'abyss_crown', name: '深淵の王冠', icon: '👑', rarity: 'legend', value: 5000, minFloor: 10 },
+];
+const TREASURE_MAP = new Map(TREASURES.map((t) => [t.id, t]));
+const RARITY_WEIGHT = { common: 55, rare: 28, epic: 12, legend: 5 };
+
+// 拠点の街（縮小版）。入口ポータルは北側。
+const TOWN = {
+  radius: TOWN_RADIUS,
+  entrance: { x: 0, z: -34 },
+  spawn: { x: 0, z: 6 },
 };
-const RECIPIENT_MAP = new Map(RP_SPOTS.recipients.map((r) => [r.id, r]));
-const BURGLARY_MAP = new Map(RP_SPOTS.burglaryHouses.map((r) => [r.id, r]));
-const ROBBERY_MAP = new Map(RP_SPOTS.robberyShops.map((r) => [r.id, r]));
-function districtById(id) { return DISTRICTS.find((d) => d.id === id) || DISTRICTS[0]; }
 
 const CATALOG = {
-  jobTypes: JOB_TYPES, tools: TOOLS, districts: DISTRICTS, cosmetics: COSMETICS,
-  roles: RP.ROLES, cafeMenu: RP.CAFE_MENU, rpSpots: RP_SPOTS,
-  crimes: {
-    pickpocket: { label: RP.CRIMES.pickpocket.label, icon: RP.CRIMES.pickpocket.icon },
-    burglary: { label: RP.CRIMES.burglary.label, icon: RP.CRIMES.burglary.icon },
-    robbery: { label: RP.CRIMES.robbery.label, icon: RP.CRIMES.robbery.icon },
-    fence: { label: RP.CRIMES.fence.label, icon: RP.CRIMES.fence.icon },
-  },
+  classes: CLASSES, enemies: ENEMY_TYPES, gear: GEAR, materials: MATERIALS,
+  consumables: CONSUMABLES, cosmetics: COSMETICS, treasures: TREASURES,
+  town: TOWN, maxFloor: MAX_FLOOR, partyMax: PARTY_MAX,
+  gearCosts: Array.from({ length: 10 }, (_, i) => gearCost(i + 1)),
 };
 
 // ================= 基本ユーティリティ =================
@@ -366,16 +364,30 @@ const mem = {
 function startMaterials() {
   // テスト・開発用: CLEAN_START_MATERIALS="ねじ,きらめき"（新規プロフィールのみ）
   const m = /^(\d+),(\d+)$/.exec((process.env.CLEAN_START_MATERIALS || '').trim());
-  return m ? { screw: Number(m[1]), sparkle: Number(m[2]) } : { screw: 0, sparkle: 0 };
+  return m ? { screw: Number(m[1]), sparkle: Number(m[2]), gem: 0 } : { screw: 0, sparkle: 0, gem: 0 };
+}
+
+// プロフィール: 旧セーブ互換。旧キー（tools/role/wanted等のRP要素）は
+// そのまま保持し、ダンジョン用キーを追加するだけ。コイン・素材・
+// レベル・衣装は引き継ぐ。
+function dungeonDefaults() {
+  return {
+    classId: 'warrior',
+    gear: { weapon: 0, armor: 0, lantern: 0 },
+    consumables: { potion: 2, elixir: 0, smoke: 0 },
+    collection: {}, // treasureId -> 個数（持ち帰った分）
+    bestFloor: 0, dungeonRuns: 0, dungeonClears: 0, bossKills: 0,
+    totalBanked: 0, deaths: 0,
+  };
 }
 function defaultProfile(color) {
   // CLEAN_START_XP はテスト用（新規プロフィールのみ）
   const startXp = Math.max(0, Math.floor(Number(process.env.CLEAN_START_XP) || 0));
   return {
     level: levelFromXp(startXp), xp: startXp, totalJobs: 0, totalEarned: 0,
-    tools: [...INITIAL_TOOLS], materials: startMaterials(),
+    tools: [], materials: startMaterials(),
     color: color || COLORS[0], cosmetics: [], hat: null,
-    ...RP.rpProfileDefaults(),
+    ...dungeonDefaults(),
   };
 }
 function normalizeProfile(raw, color) {
@@ -384,17 +396,57 @@ function normalizeProfile(raw, color) {
   p.level = levelFromXp(p.xp);
   p.totalJobs = Math.max(0, Math.floor(Number(p.totalJobs) || 0));
   p.totalEarned = Math.max(0, Math.floor(Number(p.totalEarned) || 0));
-  p.tools = [...new Set([...INITIAL_TOOLS, ...(Array.isArray(p.tools) ? p.tools.filter((t) => TOOL_MAP.has(t)) : [])])];
+  if (!Array.isArray(p.tools)) p.tools = [];
   const mat = (p.materials && typeof p.materials === 'object') ? p.materials : {};
   p.materials = {
     screw: Math.max(0, Math.floor(Number(mat.screw) || 0)),
     sparkle: Math.max(0, Math.floor(Number(mat.sparkle) || 0)),
+    gem: Math.max(0, Math.floor(Number(mat.gem) || 0)),
   };
   p.cosmetics = Array.isArray(p.cosmetics) ? p.cosmetics.filter((c) => COSMETIC_MAP.has(c)) : [];
   if (!/^#[0-9a-fA-F]{6}$/.test(p.color || '')) p.color = color || COLORS[0];
   if (!['straw', 'cap', 'crown'].includes(p.hat)) p.hat = null;
-  RP.normalizeRpProfile(p); // 旧セーブ互換: RP追加キーはここで吸収
+  // ダンジョン追加キー（旧セーブには無いのでデフォルトで吸収）
+  if (!CLASS_MAP.has(p.classId)) p.classId = 'warrior';
+  const gear = (p.gear && typeof p.gear === 'object') ? p.gear : {};
+  p.gear = {};
+  for (const g of GEAR) {
+    p.gear[g.id] = Math.max(0, Math.min(g.maxLv, Math.floor(Number(gear[g.id]) || 0)));
+  }
+  const cons = (p.consumables && typeof p.consumables === 'object') ? p.consumables : {};
+  const defCons = dungeonDefaults().consumables;
+  p.consumables = {};
+  for (const c of CONSUMABLES) {
+    p.consumables[c.id] = cons[c.id] === undefined
+      ? defCons[c.id]
+      : Math.max(0, Math.min(99, Math.floor(Number(cons[c.id]) || 0)));
+  }
+  const col = (p.collection && typeof p.collection === 'object') ? p.collection : {};
+  p.collection = {};
+  for (const t of TREASURES) {
+    const n = Math.max(0, Math.floor(Number(col[t.id]) || 0));
+    if (n > 0) p.collection[t.id] = n;
+  }
+  for (const k of ['bestFloor', 'dungeonRuns', 'dungeonClears', 'bossKills', 'totalBanked', 'deaths']) {
+    p[k] = Math.max(0, Math.floor(Number(p[k]) || 0));
+  }
+  p.bestFloor = Math.min(MAX_FLOOR, p.bestFloor);
   return p;
+}
+function classOf(p) { return CLASS_MAP.get(p.profile.classId) || CLASSES[0]; }
+function statsOf(p) {
+  const c = classOf(p);
+  const lv = p.profile.level;
+  const gear = p.profile.gear;
+  return {
+    maxHp: Math.round(c.hp + (lv - 1) * 9 + gear.armor * 14),
+    maxMp: 100,
+    atk: c.atk + (lv - 1) * 2.2 + gear.weapon * 4.5,
+    def: gear.armor * 1.6 + (c.id === 'warrior' ? 3 : 0),
+    range: c.range, atkCdMs: c.atkCdMs, speed: c.speed,
+    crit: c.id === 'thief' ? 0.28 : 0.1,
+    lantern: 13 + gear.lantern * 1.6,
+  };
 }
 async function loadProfile(accountKey, discordId, color) {
   const cfg = authConfig();
@@ -652,35 +704,67 @@ async function applyCoins(player, delta, kind, detail, txId, result, fingerprint
 // ================= ゲーム状態 =================
 const players = new Map(); // id -> player
 const clients = new Set(); // {res, playerId}
-const jobs = new Map(); // id -> job（依頼も isRequest:true で含む）
-let gauge = Math.max(0, Math.min(GAUGE_MAX - 1, Math.floor(Number(process.env.CLEAN_GAUGE_START) || 0)));
+const parties = new Map(); // partyId -> {id, code, leaderKey, members:Set<accountKey>}
+const partyByCode = new Map(); // code -> partyId
+const instances = new Map(); // instanceId -> dungeon instance
+const instanceByAccount = new Map(); // accountKey -> instanceId（切断猶予中も保持）
 
-function isJailed(p) { return !!(p && p.profile && p.profile.jailedUntil > Date.now()); }
-function uniformColor(p) {
-  const role = RP.ROLE_MAP.get(p.profile.role);
-  return (role && role.uniform) || p.color;
+function playerByAccount(accountKey) {
+  for (const p of players.values()) if (p.accountKey === accountKey) return p;
+  return null;
+}
+function partyOf(p) {
+  if (!p || !p.partyId) return null;
+  return parties.get(p.partyId) || null;
+}
+function partyView(party) {
+  if (!party) return null;
+  const members = [];
+  for (const key of party.members) {
+    const mp = playerByAccount(key);
+    if (mp) {
+      members.push({
+        id: mp.id, name: mp.name, color: mp.color, classId: mp.profile.classId,
+        level: mp.profile.level, hp: Math.ceil(mp.hp), maxHp: mp.maxHp,
+        zone: mp.zone, floor: mp.floor || 0, downed: !!mp.downed,
+        leader: key === party.leaderKey,
+      });
+    } else {
+      members.push({ id: null, name: '（切断中）', offline: true, leader: key === party.leaderKey });
+    }
+  }
+  const inst = [...instances.values()].find((i) => i.partyId === party.id);
+  return {
+    id: party.id, code: party.code, leaderKey: party.leaderKey,
+    members, max: PARTY_MAX,
+    activeFloor: inst ? inst.floor : 0,
+  };
 }
 function publicPlayer(p) {
   return {
-    id: p.id, discordId: p.discordId, name: p.name, color: uniformColor(p), hat: p.profile.hat,
-    x: p.x, z: p.z, ry: p.ry, moving: p.moving, running: p.running,
-    level: p.profile.level,
-    role: p.profile.role, wanted: p.profile.wanted, jailed: isJailed(p),
+    id: p.id, discordId: p.discordId, name: p.name, color: p.color,
+    hat: p.profile.hat, x: p.x, z: p.z, ry: p.ry,
+    moving: p.moving, running: p.running,
+    level: p.profile.level, classId: p.profile.classId,
+    hp: Math.ceil(p.hp), maxHp: p.maxHp, mp: Math.floor(p.mp), maxMp: 100,
+    zone: p.zone, floor: p.floor || 0, downed: !!p.downed,
+    partyId: p.partyId || null,
   };
 }
-function publicJob(j) {
-  const t = JOB_TYPE_MAP.get(j.type);
-  return {
-    id: j.id, type: j.type, label: t.label, icon: t.icon, mini: t.mini,
-    district: j.district, x: j.x, z: j.z, reward: j.reward, bonus: j.bonus || 0,
-    rank: j.rank, expiresAt: j.expiresAt, claimedBy: j.claimedBy,
-    isRequest: !!j.isRequest, acceptedBy: j.acceptedBy || null,
-  };
+function visiblePlayers(p) {
+  return [...players.values()]
+    .filter((o) => (p.zone === 'town'
+      ? o.zone === 'town'
+      : o.zone === 'dungeon' && o.instanceId === p.instanceId))
+    .map(publicPlayer);
 }
-function requestList() {
-  return [...jobs.values()].filter((j) => j.isRequest).map(publicJob);
+function sendTo(playerId, event, data) {
+  const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const c of clients) {
+    if (c.playerId !== playerId) continue;
+    try { c.res.write(payload); } catch (_) { /* 切断済み */ }
+  }
 }
-function jobList() { return [...jobs.values()].map(publicJob); }
 function broadcast(event, data, exceptId) {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   for (const c of clients) {
@@ -688,493 +772,561 @@ function broadcast(event, data, exceptId) {
     try { c.res.write(payload); } catch (_) { /* 切断済み */ }
   }
 }
+// 同じ場所（街 or 同じダンジョン）にいる人だけへ
+function broadcastScope(p, event, data, exceptId) {
+  for (const o of players.values()) {
+    if (exceptId && o.id === exceptId) continue;
+    const same = p.zone === 'town'
+      ? o.zone === 'town'
+      : o.zone === 'dungeon' && o.instanceId === p.instanceId;
+    if (same) sendTo(o.id, event, data);
+  }
+}
+function broadcastInstance(inst, event, data) {
+  for (const key of inst.members.keys()) {
+    const mp = playerByAccount(key);
+    if (mp && mp.instanceId === inst.id) sendTo(mp.id, event, data);
+  }
+}
+function broadcastParty(party, event, data) {
+  if (!party) return;
+  for (const key of party.members) {
+    const mp = playerByAccount(key);
+    if (mp) sendTo(mp.id, event, data);
+  }
+}
 function feed(text) { broadcast('feed', { text }); }
-
-
-// ================= 街RP: NPC・指名手配・逮捕 =================
-const npcs = new Map(); // id -> npc（街の人・客・住人・買い取り屋・警察NPC・事件）
-const houseCooldowns = new Map(); // burglary houseId -> until
-const shopCooldowns = new Map(); // robbery shopId -> until
-let policeEvent = null; // {id,x,z,district,reward,expiresAt,claimedBy,npcId}
-let nextPoliceEventAt = Date.now() + (POLICE_EVENT_INTERVAL_MS || 60000);
-
-function makeCafeOrder() {
-  const r = Math.random();
-  const n = r < 0.5 ? 1 : r < 0.85 ? 2 : 3;
-  const order = [];
-  for (let i = 0; i < n; i++) order.push(RP.CAFE_MENU[Math.floor(Math.random() * RP.CAFE_MENU.length)].id);
-  return order;
+function saveSoon(p) {
+  if (p.saveTimer) return;
+  p.saveTimer = setTimeout(() => {
+    p.saveTimer = null;
+    saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
+  }, 1500);
+  if (p.saveTimer.unref) p.saveTimer.unref();
 }
-function publicNpc(n) {
-  return {
-    id: n.id, kind: n.kind, name: n.name, color: n.color,
-    x: Math.round(n.x * 100) / 100, z: Math.round(n.z * 100) / 100,
-    ry: n.ry || 0, moving: !!n.moving, district: n.district || null,
-    recipientId: n.recipientId || null,
-    available: n.kind === 'customer' ? (!n.claimedBy && !n.respawnAt) : true,
-  };
-}
-function npcList() { return [...npcs.values()].map(publicNpc); }
-function broadcastNpcs(list) {
-  broadcast('npc', { npcs: (list || [...npcs.values()]).map(publicNpc) });
-}
-function addNpc(n) { npcs.set(n.id, n); return n; }
-(function initNpcs() {
-  const folkColors = ['#FFD166', '#8CE99A', '#B197FC', '#FF8FAB', '#F1F3F5', '#FFA94D'];
-  const homes = [
-    { x: 0, z: 0, district: null }, { x: -55, z: -55, district: 'residential' },
-    { x: 55, z: -55, district: 'shopping' }, { x: -55, z: 55, district: 'park' },
-    { x: 55, z: 55, district: 'station' }, { x: 0, z: 0, district: null },
-  ];
-  homes.forEach((h, i) => {
-    addNpc({
-      id: 'folk' + (i + 1), kind: 'townsfolk', name: '街の人', color: folkColors[i],
-      x: h.x + (i % 3 - 1) * 6, z: h.z + (i % 2 ? 5 : -5), ry: 0, moving: false,
-      homeX: h.x, homeZ: h.z, district: h.district,
-      targetX: h.x, targetZ: h.z, pauseUntil: Date.now() + i * 1500,
-    });
-  });
-  for (const t of RP_SPOTS.cafeTables) {
-    addNpc({
-      id: t.id, kind: 'customer', name: 'お客さん',
-      color: folkColors[Math.floor(Math.random() * folkColors.length)],
-      x: t.x, z: t.z, ry: Math.atan2(RP_SPOTS.cafe.x - t.x, RP_SPOTS.cafe.z - t.z),
-      moving: false, district: 'shopping', order: makeCafeOrder(),
-      claimedBy: null, claimExpiresAt: 0, respawnAt: 0,
-    });
+function gainXp(p, amount) {
+  if (amount <= 0) return false;
+  const before = p.profile.level;
+  p.profile.xp += Math.round(amount);
+  p.profile.level = levelFromXp(p.profile.xp);
+  if (p.profile.level > before) {
+    const st = statsOf(p);
+    p.maxHp = st.maxHp;
+    p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * 0.4));
+    p.mp = 100;
+    broadcastScope(p, 'levelup', { playerId: p.id, name: p.name, level: p.profile.level });
+    sendTo(p.id, 'profile', { profile: p.profile, player: publicPlayer(p) });
   }
-  for (const r of RP_SPOTS.recipients) {
-    addNpc({
-      id: 'npc-' + r.id, kind: 'recipient', name: '住人', color: r.color,
-      x: r.x, z: r.z, ry: Math.atan2(r.houseX - r.x, r.houseZ - r.z) + Math.PI,
-      moving: false, district: r.district, recipientId: r.id,
-    });
-  }
-  addNpc({
-    id: 'fence-buyer', kind: 'fence', name: '買い取り屋', color: '#343A40',
-    x: RP_SPOTS.fence.x, z: RP_SPOTS.fence.z, ry: -0.8, moving: false, district: 'shopping',
-  });
-})();
+  saveSoon(p);
+  return p.profile.level > before;
+}
 
-function rpState(p) {
-  return {
-    role: p.profile.role, wanted: p.profile.wanted,
-    jailed: isJailed(p), jailedUntil: p.profile.jailedUntil || 0,
-    delivery: p.profile.delivery || null,
-    stolenCount: p.profile.stolenItems.length,
-    stolenValue: p.profile.stolenItems.reduce((sum, i) => sum + (i.value || 0), 0),
-    patrolDistricts: p.patrolDistricts ? [...p.patrolDistricts] : [],
-    isAdmin: isAdminPlayer(p),
-    serverTime: Date.now(),
+// ================= ダンジョン生成 =================
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
-function publicPoliceEvent() {
-  if (!policeEvent) return null;
+function tileToWorld(tx, ty) {
+  return { x: (tx - GRID_W / 2 + 0.5) * TILE, z: (ty - GRID_H / 2 + 0.5) * TILE };
+}
+function worldToTile(x, z) {
   return {
-    id: policeEvent.id, x: policeEvent.x, z: policeEvent.z,
-    district: policeEvent.district, expiresAt: policeEvent.expiresAt,
-    claimedBy: policeEvent.claimedBy,
+    tx: Math.floor(x / TILE + GRID_W / 2),
+    ty: Math.floor(z / TILE + GRID_H / 2),
   };
 }
-// ★の時間減衰（10分で1）。変わったら保存して全員へ知らせる。
-function refreshWanted(p) {
-  if (!p.profile.wanted) return false;
-  const d = RP.decayWanted(p.profile.wanted, p.profile.wantedUpdatedAt, Date.now(), WANTED_DECAY_MS);
-  if (d.stars === p.profile.wanted) return false;
-  p.profile.wanted = d.stars;
-  p.profile.wantedUpdatedAt = d.updatedAt;
-  saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
-  broadcast('join', { player: publicPlayer(p) });
-  broadcast('rp', { kind: 'wanted', playerId: p.id, stars: d.stars, reason: 'decay' });
+function generateFloor(floor, seed, partySize) {
+  const rng = mulberry32(seed);
+  const grid = new Uint8Array(GRID_W * GRID_H); // 0=壁 1=床
+  const rooms = [];
+  const wantRooms = 7 + Math.floor(rng() * 3);
+  let guard = 0;
+  while (rooms.length < wantRooms && guard++ < 300) {
+    const w = 4 + Math.floor(rng() * 5);
+    const h = 4 + Math.floor(rng() * 5);
+    const x = 1 + Math.floor(rng() * (GRID_W - w - 2));
+    const y = 1 + Math.floor(rng() * (GRID_H - h - 2));
+    if (rooms.some((r) => x < r.x + r.w + 1 && x + w + 1 > r.x && y < r.y + r.h + 1 && y + h + 1 > r.y)) continue;
+    rooms.push({ x, y, w, h, cx: x + Math.floor(w / 2), cy: y + Math.floor(h / 2) });
+  }
+  for (const r of rooms) {
+    for (let y = r.y; y < r.y + r.h; y++) {
+      for (let x = r.x; x < r.x + r.w; x++) grid[y * GRID_W + x] = 1;
+    }
+  }
+  // 部屋を順につなぐ通路（L字・幅1〜2）
+  const carve = (x, y) => {
+    if (x > 0 && y > 0 && x < GRID_W - 1 && y < GRID_H - 1) grid[y * GRID_W + x] = 1;
+  };
+  const corridor = (a, b) => {
+    let { cx: x, cy: y } = a;
+    const wide = rng() < 0.4;
+    while (x !== b.cx) { carve(x, y); if (wide) carve(x, y + 1); x += Math.sign(b.cx - x); }
+    while (y !== b.cy) { carve(x, y); if (wide) carve(x + 1, y); y += Math.sign(b.cy - y); }
+    carve(x, y);
+  };
+  for (let i = 1; i < rooms.length; i++) corridor(rooms[i - 1], rooms[i]);
+  if (rooms.length > 3) corridor(rooms[rooms.length - 1], rooms[1]); // ループを作る
+
+  const spawnRoom = rooms[0];
+  let stairRoom = rooms[0];
+  let bestDist = -1;
+  for (const r of rooms) {
+    const d = Math.hypot(r.cx - spawnRoom.cx, r.cy - spawnRoom.cy);
+    if (d > bestDist) { bestDist = d; stairRoom = r; }
+  }
+  const spawn = tileToWorld(spawnRoom.cx, spawnRoom.cy);
+  const stairs = tileToWorld(stairRoom.cx, stairRoom.cy);
+  const portal = tileToWorld(spawnRoom.cx, Math.max(spawnRoom.y, spawnRoom.cy - 2));
+
+  const floorTiles = [];
+  for (let y = 0; y < GRID_H; y++) {
+    for (let x = 0; x < GRID_W; x++) if (grid[y * GRID_W + x]) floorTiles.push({ tx: x, ty: y });
+  }
+  const farTiles = floorTiles.filter((t) => {
+    const wpos = tileToWorld(t.tx, t.ty);
+    return Math.hypot(wpos.x - spawn.x, wpos.z - spawn.z) > 14;
+  });
+  const pickTile = () => farTiles[Math.floor(rng() * farTiles.length)] || floorTiles[0];
+
+  // 宝箱: 部屋の隅寄りに3つ（ボス階は2つ＋ボス撃破ボーナス）
+  const isBoss = floor === 5 || floor === 10;
+  const chests = [];
+  const chestRooms = rooms.filter((r) => r !== spawnRoom);
+  for (let i = 0; i < (isBoss ? 2 : 3) && chestRooms.length; i++) {
+    const r = chestRooms.splice(Math.floor(rng() * chestRooms.length), 1)[0];
+    const pos = tileToWorld(r.x + Math.floor(rng() * r.w), r.y + Math.floor(rng() * r.h));
+    chests.push({ id: 'chest-' + i + '-' + Math.floor(rng() * 1e9), x: pos.x, z: pos.z, opened: false });
+  }
+
+  // 敵: 階層で強さ・種類が増える。上限18体（ラグ対策）。
+  const enemies = [];
+  const hpScale = (1 + (floor - 1) * 0.42) * (1 + 0.35 * Math.max(0, partySize - 1));
+  const atkScale = 1 + (floor - 1) * 0.3;
+  const pool = ENEMY_TYPES.filter((e) => e.kind !== 'boss' && e.minFloor <= floor);
+  const count = Math.min(18, (isBoss ? 6 : 8) + floor);
+  for (let i = 0; i < count; i++) {
+    const t = pool[Math.floor(rng() * pool.length)];
+    const tile = pickTile();
+    const pos = tileToWorld(tile.tx, tile.ty);
+    enemies.push(makeEnemy(t, pos.x, pos.z, floor, hpScale, atkScale, rng));
+  }
+  if (isBoss) {
+    const bossType = ENEMY_MAP.get(floor === 10 ? 'boss10' : 'boss5');
+    enemies.push(makeEnemy(bossType, stairs.x, stairs.z, floor,
+      (1 + 0.45 * Math.max(0, partySize - 1)), 1, rng));
+  }
+
+  const rows = [];
+  for (let y = 0; y < GRID_H; y++) {
+    let row = '';
+    for (let x = 0; x < GRID_W; x++) row += grid[y * GRID_W + x] ? '.' : '#';
+    rows.push(row);
+  }
+  return {
+    floor, seed, grid, rows, rooms, spawn, stairs, portal,
+    chests, enemies, isBoss, bossAlive: isBoss,
+  };
+}
+let enemySeq = 0;
+function makeEnemy(t, x, z, floor, hpScale, atkScale, rng) {
+  const hp = Math.round(t.hp * hpScale * (0.9 + (rng ? rng() * 0.2 : 0.1)));
+  return {
+    id: 'e' + (++enemySeq), type: t.id, name: t.name, icon: t.icon, kind: t.kind,
+    x, z, hp, maxHp: hp,
+    atk: t.atk * atkScale, speed: t.speed, range: t.range,
+    atkCdMs: t.atkCdMs, xp: Math.round(t.xp * (1 + (floor - 1) * 0.35)),
+    color: t.color, scale: t.scale, floor,
+    lastAtkAt: 0, slowUntil: 0, tauntKey: null, tauntUntil: 0,
+    dead: false, ry: 0,
+  };
+}
+function publicEnemy(e) {
+  return {
+    id: e.id, type: e.type, name: e.name, icon: e.icon, kind: e.kind,
+    x: Math.round(e.x * 100) / 100, z: Math.round(e.z * 100) / 100,
+    hp: Math.max(0, Math.ceil(e.hp)), maxHp: e.maxHp,
+    color: e.color, scale: e.scale, ry: e.ry,
+  };
+}
+function floorView(inst) {
+  const f = inst.current;
+  return {
+    instanceId: inst.id, floor: inst.floor, seed: f.seed,
+    gridW: GRID_W, gridH: GRID_H, tile: TILE, rows: f.rows,
+    spawn: f.spawn, stairs: f.stairs, portal: f.portal,
+    chests: f.chests.map((c) => ({ id: c.id, x: c.x, z: c.z, opened: c.opened })),
+    enemies: f.enemies.filter((e) => !e.dead).map(publicEnemy),
+    isBoss: f.isBoss, bossAlive: f.bossAlive,
+    startedAt: inst.startedAt,
+  };
+}
+function lootView(member) {
+  if (!member) return { coins: 0, materials: { screw: 0, sparkle: 0, gem: 0 }, treasures: [] };
+  return {
+    coins: member.loot.coins,
+    materials: { ...member.loot.materials },
+    treasures: member.loot.treasures.map((t) => ({ id: t.id, name: t.name, icon: t.icon, rarity: t.rarity, value: t.value })),
+  };
+}
+function emptyLoot() {
+  return { coins: 0, materials: { screw: 0, sparkle: 0, gem: 0 }, treasures: [] };
+}
+function isWalkable(inst, x, z) {
+  const { tx, ty } = worldToTile(x, z);
+  if (tx < 0 || ty < 0 || tx >= GRID_W || ty >= GRID_H) return false;
+  return inst.current.grid[ty * GRID_W + tx] === 1;
+}
+function hasLineOfSight(inst, x1, z1, x2, z2) {
+  const dist = Math.hypot(x2 - x1, z2 - z1);
+  const steps = Math.max(1, Math.ceil(dist / 1.1));
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    if (!isWalkable(inst, x1 + (x2 - x1) * t, z1 + (z2 - z1) * t)) return false;
+  }
   return true;
 }
-function addStars(p, delta, reason) {
-  refreshWanted(p);
-  const before = p.profile.wanted;
-  p.profile.wanted = RP.addWanted(p.profile.wanted, delta);
-  p.profile.wantedUpdatedAt = Date.now();
-  saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
-  broadcast('join', { player: publicPlayer(p) });
-  broadcast('rp', { kind: 'wanted', playerId: p.id, stars: p.profile.wanted, reason });
-  return p.profile.wanted - before;
-}
-function spawnPoliceNpc(target, nearSpot) {
-  if (!POLICE_NPC_ON) return null;
-  const existing = [...npcs.values()].filter((n) => n.kind === 'police');
-  if (existing.some((n) => n.targetPlayerId === target.id)) return null;
-  if (existing.length >= 3) return null;
-  const spot = nearSpot || { x: RP_SPOTS.jail.releaseX, z: RP_SPOTS.jail.releaseZ };
-  const npc = addNpc({
-    id: 'police-npc-' + crypto.randomBytes(4).toString('hex'),
-    kind: 'police', name: '警察', color: '#4DABF7',
-    x: spot.x, z: spot.z, ry: 0, moving: true, district: null,
-    targetPlayerId: target.id,
-  });
-  broadcastNpcs([npc]);
-  return npc;
-}
-// 逮捕の確定。呼び出し側でロックを取ること（コイン・罰金の競合防止）。
-async function arrestPlayer(target, policePlayer, by) {
-  refreshWanted(target);
-  if (isJailed(target) || target.profile.wanted < 1) return null;
-  const stars = target.profile.wanted;
-  const before = await balanceView(target);
-  const fine = RP.fineFor(stars, before.balance);
-  const jailMs = RP.jailMsFor(stars, JAIL_MS_PER_STAR);
-  const confiscated = target.profile.stolenItems.length;
-  target.profile.stolenItems = [];
-  target.profile.wanted = 0;
-  target.profile.wantedUpdatedAt = Date.now();
-  target.profile.jailedUntil = Date.now() + jailMs;
-  target.profile.crimeStats.jailed += 1;
-  target.profile.delivery = null;
-  target.rpSession = null;
-  target.currentJobId = null;
-  target.x = RP_SPOTS.jail.x; target.z = RP_SPOTS.jail.z;
-  target.moving = false; target.running = false;
-  let reward = 0;
-  if (fine > 0) {
-    await applyCoins(target, -fine, 'fine', `罰金（★${stars}）`,
-      'fine:' + Date.now() + ':' + crypto.randomBytes(4).toString('hex'), null, null);
-  }
-  if (policePlayer) {
-    reward = RP.arrestReward(stars);
-    policePlayer.profile.crimeStats.arrests += 1;
-    policePlayer.profile.totalEarned += reward;
-    policePlayer.profile.xp += 15;
-    policePlayer.profile.level = levelFromXp(policePlayer.profile.xp);
-    await applyCoins(policePlayer, reward, 'arrest', `逮捕（★${stars}）`,
-      'arrest:' + Date.now() + ':' + crypto.randomBytes(4).toString('hex'), null, null);
-    await saveProfile(policePlayer.accountKey, policePlayer.discordId, policePlayer.name, policePlayer.profile).catch(() => {});
-  }
-  await saveProfile(target.accountKey, target.discordId, target.name, target.profile).catch(() => {});
-  // 追っていた警察NPCは引き上げる
-  for (const n of [...npcs.values()]) {
-    if (n.kind === 'police' && n.targetPlayerId === target.id) {
-      npcs.delete(n.id);
-      broadcast('npc', { remove: n.id });
-    }
-  }
-  broadcast('join', { player: publicPlayer(target) });
-  broadcast('rp', {
-    kind: 'arrest', targetId: target.id, policeId: policePlayer ? policePlayer.id : null,
-    by: by || (policePlayer ? 'player' : 'npc'),
-    stars, fine, jailMs, confiscated, reward,
-    x: target.x, z: target.z, jailedUntil: target.profile.jailedUntil,
-  });
-  feed(`🚔 ${target.name} が逮捕されたよ（★${stars}・罰金${fine}コイン）`);
-  return { stars, fine, jailMs, confiscated, reward };
-}
-function releaseFromJail(p) {
-  p.profile.jailedUntil = 0;
-  p.x = RP_SPOTS.jail.releaseX; p.z = RP_SPOTS.jail.releaseZ;
-  p.moving = false; p.running = false;
-  saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
-  broadcast('join', { player: publicPlayer(p) });
-  broadcast('rp', { kind: 'release', playerId: p.id, x: p.x, z: p.z });
-}
-function spawnPoliceEvent() {
-  if (policeEvent) return;
-  const d = DISTRICTS[Math.floor(Math.random() * DISTRICTS.length)];
-  const x = d.x + randInt(-8, 8), z = d.z + randInt(-8, 8);
-  const npc = addNpc({
-    id: 'thief-' + crypto.randomBytes(4).toString('hex'),
-    kind: 'thief', name: '怪しい人', color: '#495057',
-    x, z, ry: Math.random() * 6.28, moving: false, district: d.id,
-  });
-  policeEvent = {
-    id: 'event-' + crypto.randomBytes(4).toString('hex'),
-    x, z, district: d.id, npcId: npc.id,
-    reward: randInt(RP.POLICE.npcEventRewardMin, RP.POLICE.npcEventRewardMax),
-    expiresAt: Date.now() + 150 * 1000, claimedBy: null, claimExpiresAt: 0,
-  };
-  broadcastNpcs([npc]);
-  broadcast('rp', { kind: 'policeEvent', event: publicPoliceEvent() });
-  feed(`🚨 ${d.name}で事件発生！警察の人は駆けつけてね`);
-}
-function clearPoliceEvent() {
-  if (!policeEvent) return;
-  const npc = npcs.get(policeEvent.npcId);
-  if (npc) { npcs.delete(npc.id); broadcast('npc', { remove: npc.id }); }
-  policeEvent = null;
-  nextPoliceEventAt = Date.now()
-    + (POLICE_EVENT_INTERVAL_MS || randInt(210 * 1000, 270 * 1000));
-  broadcast('rp', { kind: 'policeEvent', event: null });
-}
-// NPCの移動・警察NPCの追跡・客の補充・事件の湧き
-let lastNpcTickAt = Date.now();
-function npcTick() {
-  const now = Date.now();
-  const dt = Math.min(2, Math.max(0.05, (now - lastNpcTickAt) / 1000));
-  lastNpcTickAt = now;
-  const moved = [];
-  for (const n of [...npcs.values()]) {
-    if (n.kind === 'townsfolk') {
-      if (now < n.pauseUntil) { if (n.moving) { n.moving = false; moved.push(n); } continue; }
-      const dx = n.targetX - n.x, dz = n.targetZ - n.z;
-      const dist = Math.hypot(dx, dz);
-      if (dist < 0.6) {
-        n.moving = false;
-        n.pauseUntil = now + randInt(2000, 7000);
-        const a = Math.random() * Math.PI * 2;
-        const r = 4 + Math.random() * 16;
-        n.targetX = Math.max(-104, Math.min(104, n.homeX + Math.cos(a) * r));
-        n.targetZ = Math.max(-104, Math.min(104, n.homeZ + Math.sin(a) * r));
-        moved.push(n);
-      } else {
-        const step = Math.min(dist, 2.4 * dt);
-        n.x += dx / dist * step; n.z += dz / dist * step;
-        n.ry = Math.atan2(dx, dz); n.moving = true;
-        moved.push(n);
-      }
-    } else if (n.kind === 'customer') {
-      if (n.claimedBy && n.claimExpiresAt && now > n.claimExpiresAt) {
-        n.claimedBy = null; n.claimExpiresAt = 0; moved.push(n);
-      }
-      if (n.respawnAt && now >= n.respawnAt) {
-        n.respawnAt = 0; n.order = makeCafeOrder(); moved.push(n);
-      }
-    } else if (n.kind === 'police') {
-      const target = players.get(n.targetPlayerId);
-      if (!target || isJailed(target) || target.profile.wanted < 3) {
-        npcs.delete(n.id);
-        broadcast('npc', { remove: n.id });
-        continue;
-      }
-      const dx = target.x - n.x, dz = target.z - n.z;
-      const dist = Math.hypot(dx, dz);
-      if (dist <= 2.1) {
-        withAccountLock('__rp_global__', () => arrestPlayer(target, null, 'npc')).catch(() => {});
-        npcs.delete(n.id);
-        broadcast('npc', { remove: n.id });
-        continue;
-      }
-      const step = Math.min(dist, POLICE_NPC_SPEED * dt);
-      n.x += dx / dist * step; n.z += dz / dist * step;
-      n.ry = Math.atan2(dx, dz); n.moving = true;
-      moved.push(n);
-    }
-  }
-  // ★3以上のプレイヤーには警察NPCが向かう
-  for (const p of players.values()) {
-    if (p.profile.wanted >= 3 && !isJailed(p)) spawnPoliceNpc(p);
-  }
-  if (!policeEvent && now >= nextPoliceEventAt) spawnPoliceEvent();
-  if (policeEvent) {
-    if (policeEvent.claimedBy && policeEvent.claimExpiresAt && now > policeEvent.claimExpiresAt) {
-      policeEvent.claimedBy = null; policeEvent.claimExpiresAt = 0;
-      broadcast('rp', { kind: 'policeEvent', event: publicPoliceEvent() });
-    }
-    if (now > policeEvent.expiresAt && !policeEvent.claimedBy) clearPoliceEvent();
-  }
-  if (moved.length) broadcastNpcs(moved);
-}
-setInterval(npcTick, NPC_TICK_MS).unref();
 
-function pickRank() {
-  let r = Math.random() * RANK_WEIGHTS.reduce((a, b) => a + b, 0);
-  for (let i = 0; i < RANK_WEIGHTS.length; i++) { r -= RANK_WEIGHTS[i]; if (r < 0) return i + 1; }
-  return 1;
-}
-function pickJobType(districtId, minRank, exactRank) {
-  for (let attempt = 0; attempt < 12; attempt++) {
-    const rank = exactRank || Math.max(minRank || 1, pickRank());
-    const cands = JOB_TYPES.filter((t) => t.rank === rank && t.districts.includes(districtId));
-    if (cands.length) return cands[Math.floor(Math.random() * cands.length)];
-  }
-  const cands = JOB_TYPES.filter((t) => t.districts.includes(districtId));
-  return cands[Math.floor(Math.random() * cands.length)];
-}
-function spawnJob(district, isRequest) {
-  // CLEAN_REQUEST_RANK はテスト用に依頼ランクを固定する
-  const reqRank = isRequest ? Math.floor(Number(process.env.CLEAN_REQUEST_RANK) || 0) : 0;
-  const t = pickJobType(district.id, isRequest ? 2 : 1, reqRank >= 1 && reqRank <= 5 ? reqRank : 0);
-  const angle = Math.random() * Math.PI * 2;
-  const dist = Math.sqrt(Math.random()) * (district.radius - 4);
-  let x = district.x + Math.cos(angle) * dist;
-  let z = district.z + Math.sin(angle) * dist;
-  const r = Math.hypot(x, z);
-  if (r > WORLD_RADIUS - 3) { x *= (WORLD_RADIUS - 3) / r; z *= (WORLD_RADIUS - 3) / r; }
-  const base = randInt(t.rewardMin, t.rewardMax);
-  const now = Date.now();
-  const job = {
-    id: crypto.randomBytes(6).toString('hex'),
-    type: t.type, district: district.id,
-    x: Math.round(x * 10) / 10, z: Math.round(z * 10) / 10,
-    // 依頼は通常の約2.5倍（reward=2倍 + bonus=0.5倍）
-    reward: isRequest ? base * 2 : base,
-    bonus: isRequest ? Math.round(base * 0.5) : 0,
-    rank: t.rank,
-    expiresAt: now + (isRequest ? 10 * 60 * 1000 : randInt(8, 12) * 60 * 1000),
-    claimedBy: null, claimExpiresAt: 0,
-    isRequest: !!isRequest, acceptedBy: null, acceptExpiresAt: 0,
-    createdAt: now,
-  };
-  jobs.set(job.id, job);
-  broadcast('job', { action: 'spawn', job: publicJob(job) });
-  if (isRequest) {
-    broadcast('request', { action: 'spawn', request: publicJob(job) });
-    feed(`📋 ${district.name}に高額依頼「${t.label}」が来たよ！（${job.reward + job.bonus}コイン）`);
-  }
-  return job;
-}
-function refillJobs() {
-  for (const d of DISTRICTS) {
-    let count = [...jobs.values()].filter((j) => !j.isRequest && j.district === d.id).length;
-    while (count < JOB_TARGET_PER_DISTRICT) { spawnJob(d, false); count++; }
-  }
-}
-function spawnRequest() {
-  if (requestList().length >= REQUEST_MAX) return;
-  const d = DISTRICTS[Math.floor(Math.random() * DISTRICTS.length)];
-  spawnJob(d, true);
-}
-function removeJob(job, action, by) {
-  jobs.delete(job.id);
-  broadcast('job', { action, job: publicJob(job), by: by || null });
-  if (job.isRequest) broadcast('request', { action, request: publicJob(job) });
-}
-
-// 素材ドロップ: 清掃系はきらめき多め、修理系はねじ多め。高ランク・依頼ほど多い。
-function materialDrop(jobType, isRequest) {
-  const rank = jobType.rank;
-  const main = rank + randInt(0, rank);
-  const sub = randInt(0, Math.ceil(rank / 2));
-  let screw = jobType.category === 'repair' ? main : sub;
-  let sparkle = jobType.category === 'clean' ? main : sub;
-  if (isRequest) { screw *= 2; sparkle *= 2; }
-  return { screw, sparkle };
-}
-function bestUnlockRank(profile, category) {
-  let best = 0;
-  for (const id of profile.tools) {
-    const t = TOOL_MAP.get(id);
-    if (t && t.category === category) best = Math.max(best, t.unlockRank);
-  }
-  return best;
-}
-function speedPct(profile) {
+// ================= ドロップ・報酬（サーバー権威） =================
+// 稼ぎ水準（期待値計算）: 宝箱 平均(18+15*階)コイン×3個＋敵ドロップ＋
+// レア財宝換金で、地下1〜5階（ボス含む）約2,100コイン／周。
+// 1周約25分＋全滅没収リスク込みで時給約4,500〜4,800（既存と同程度）。
+// 地下1〜10階制覇は約7,000コイン／周で深層・ボス分だけ上振れする。
+function rollTreasure(floor, bonusLuck) {
+  const pool = TREASURES.filter((t) => t.minFloor <= floor);
+  if (!pool.length) return null;
   let total = 0;
-  for (const category of ['clean', 'repair', 'gear']) {
-    let best = 0;
-    for (const id of profile.tools) {
-      const t = TOOL_MAP.get(id);
-      if (t && t.category === category) best = Math.max(best, t.speedPct);
-    }
-    total += best;
+  const weights = pool.map((t) => {
+    let w = RARITY_WEIGHT[t.rarity];
+    if (t.rarity === 'epic' || t.rarity === 'legend') w *= 1 + (bonusLuck || 0);
+    total += w;
+    return w;
+  });
+  let r = Math.random() * total;
+  for (let i = 0; i < pool.length; i++) {
+    r -= weights[i];
+    if (r <= 0) return pool[i];
   }
-  return Math.min(50, total);
+  return pool[0];
 }
-function jobDurationMs(jobType, profile) {
-  const ms = jobType.durationSec * 1000 * (1 - speedPct(profile) / 100) * DURATION_SCALE;
-  return Math.max(300, Math.round(ms));
+function grantLootToMember(member, floor, opts) {
+  // opts: {coinBase, matChance, treasureChance, luck}
+  const loot = member.loot;
+  const coins = Math.max(0, Math.round(opts.coinBase * (0.7 + Math.random() * 0.7)));
+  loot.coins += coins;
+  const mats = { screw: 0, sparkle: 0, gem: 0 };
+  if (Math.random() < opts.matChance) {
+    const n = 1 + Math.floor(Math.random() * (1 + Math.floor(floor / 3)));
+    for (let i = 0; i < n; i++) {
+      const kind = floor >= 6 && Math.random() < 0.18 ? 'gem'
+        : (Math.random() < 0.55 ? 'screw' : 'sparkle');
+      mats[kind]++;
+      loot.materials[kind]++;
+    }
+  }
+  let treasure = null;
+  if (Math.random() < opts.treasureChance) {
+    treasure = rollTreasure(floor, opts.luck || 0);
+    if (treasure) {
+      loot.treasures.push(treasure);
+      loot.coins += treasure.value;
+    }
+  }
+  return { coins, mats, treasure };
+}
+function aliveMembers(inst) {
+  const out = [];
+  for (const [key, member] of inst.members) {
+    const mp = playerByAccount(key);
+    if (mp && mp.instanceId === inst.id && !mp.downed && mp.hp > 0) out.push({ key, member, player: mp });
+  }
+  return out;
+}
+function onEnemyKilled(inst, enemy, killer) {
+  const floor = inst.floor;
+  const isBoss = enemy.kind === 'boss';
+  if (isBoss) inst.current.bossAlive = false;
+  const events = [];
+  for (const { member, player: mp } of aliveMembers(inst)) {
+    const isKiller = killer && mp.id === killer.id;
+    gainXp(mp, enemy.xp * (isKiller ? 1 : 0.7));
+    const luck = (mp.profile.classId === 'thief' ? 0.5 : 0) + mp.profile.gear.lantern * 0.04;
+    let got = null;
+    if (isBoss) {
+      got = grantLootToMember(member, floor, {
+        coinBase: floor === 10 ? 1150 : 550, matChance: 1, treasureChance: 0.7, luck,
+      });
+      mp.profile.bossKills++;
+      saveSoon(mp);
+    } else if (Math.random() < 0.38) {
+      got = grantLootToMember(member, floor, {
+        coinBase: 5 + floor * 3, matChance: 0.55, treasureChance: 0.02, luck,
+      });
+    } else if (Math.random() < 0.35) {
+      got = grantLootToMember(member, floor, {
+        coinBase: 0, matChance: 1, treasureChance: 0, luck,
+      });
+    }
+    if (got && (got.coins > 0 || got.treasure)) {
+      sendTo(mp.id, 'loot', {
+        source: isBoss ? 'boss' : 'enemy', enemyName: enemy.name,
+        coins: got.coins, mats: got.mats,
+        treasure: got.treasure ? { id: got.treasure.id, name: got.treasure.name, icon: got.treasure.icon, rarity: got.treasure.rarity, value: got.treasure.value } : null,
+        loot: lootView(member), profile: mp.profile,
+      });
+    }
+    events.push(mp.id);
+  }
+  broadcastInstance(inst, 'enemyDead', {
+    enemyId: enemy.id, name: enemy.name, icon: enemy.icon, kind: enemy.kind,
+    x: enemy.x, z: enemy.z, bossAlive: inst.current.bossAlive,
+  });
+  if (isBoss) {
+    feed(`👑 ${killer ? killer.name : '冒険者'}たちが地下${floor}階のボス「${enemy.name}」を倒した！`);
+  }
+}
+function damagePlayer(inst, p, rawDamage, sourceName) {
+  if (p.downed || p.hp <= 0) return;
+  const st = statsOf(p);
+  let dmg = Math.max(1, rawDamage - st.def);
+  if (p.shieldUntil && p.shieldUntil > Date.now()) dmg *= 0.5;
+  dmg = Math.round(dmg * ENEMY_DMG_MULT * (0.85 + Math.random() * 0.3));
+  p.hp -= dmg;
+  sendTo(p.id, 'hurt', {
+    damage: dmg, hp: Math.max(0, Math.ceil(p.hp)), maxHp: p.maxHp, source: sourceName,
+  });
+  broadcastInstance(inst, 'playerHp', { player: publicPlayer(p) });
+  if (p.hp <= 0) onPlayerDown(inst, p);
+}
+function onPlayerDown(inst, p) {
+  p.hp = 0;
+  p.downed = true;
+  p.profile.deaths++;
+  saveSoon(p);
+  const member = inst.members.get(p.accountKey);
+  broadcastInstance(inst, 'playerDown', {
+    player: publicPlayer(p), name: p.name,
+    lootAtRisk: member ? member.loot.coins : 0,
+  });
+  const alive = aliveMembers(inst);
+  if (alive.length === 0) {
+    // 全滅: 持ち帰れなかった財宝・素材は没収。装備と既存コインは残る。
+    const lost = [];
+    for (const [key, m] of inst.members) {
+      const mp = playerByAccount(key);
+      lost.push({ name: mp ? mp.name : '', coins: m.loot.coins, treasures: m.loot.treasures.length });
+      if (mp && mp.instanceId === inst.id) {
+        sendTo(mp.id, 'wipe', { lostCoins: m.loot.coins, lostTreasures: m.loot.treasures.length, floor: inst.floor });
+        respawnToTown(mp);
+      }
+    }
+    destroyInstance(inst);
+  }
+}
+function respawnToTown(p) {
+  p.zone = 'town';
+  p.instanceId = null;
+  p.floor = 0;
+  p.downed = false;
+  p.maxHp = statsOf(p).maxHp;
+  p.hp = p.maxHp;
+  p.mp = 100;
+  p.x = TOWN.spawn.x + (Math.random() * 4 - 2);
+  p.z = TOWN.spawn.z + (Math.random() * 4 - 2);
+  p.shieldUntil = 0;
+  p.smokeUntil = 0;
+  broadcastScope(p, 'join', { player: publicPlayer(p) }, p.id);
+}
+function destroyInstance(inst) {
+  for (const key of inst.members.keys()) {
+    if (instanceByAccount.get(key) === inst.id) instanceByAccount.delete(key);
+  }
+  instances.delete(inst.id);
+  const party = inst.partyId ? parties.get(inst.partyId) : null;
+  if (party) broadcastParty(party, 'party', { party: partyView(party) });
+}
+function startInstance(members, partyId) {
+  // members: player[]
+  const inst = {
+    id: crypto.randomUUID(),
+    partyId: partyId || null,
+    floor: 1,
+    startedAt: Date.now(),
+    members: new Map(), // accountKey -> {loot, joinedAt, lastSeenAt}
+    current: null,
+  };
+  inst.current = generateFloor(1, Math.floor(Math.random() * 1e9), members.length);
+  instances.set(inst.id, inst);
+  for (const p of members) {
+    inst.members.set(p.accountKey, { loot: emptyLoot(), joinedAt: Date.now(), lastSeenAt: Date.now() });
+    instanceByAccount.set(p.accountKey, inst.id);
+    enterFloor(p, inst, true);
+    p.profile.dungeonRuns++;
+    p.profile.bestFloor = Math.max(p.profile.bestFloor, 1);
+    saveSoon(p);
+  }
+  return inst;
+}
+function enterFloor(p, inst, fullHeal) {
+  const f = inst.current;
+  p.zone = 'dungeon';
+  p.instanceId = inst.id;
+  p.floor = inst.floor;
+  p.downed = false;
+  p.maxHp = statsOf(p).maxHp;
+  if (fullHeal) { p.hp = p.maxHp; p.mp = 100; }
+  else {
+    p.hp = Math.min(p.maxHp, Math.max(1, p.hp) + Math.round(p.maxHp * 0.15));
+    p.mp = Math.min(100, p.mp + 30);
+  }
+  const idx = [...inst.members.keys()].indexOf(p.accountKey);
+  p.x = f.spawn.x + (idx % 2) * 1.6 - 0.8;
+  p.z = f.spawn.z + Math.floor(idx / 2) * 1.6 - 0.8;
+  if (!isWalkable(inst, p.x, p.z)) { p.x = f.spawn.x; p.z = f.spawn.z; }
+  p.lastMoveAt = Date.now();
+}
+function descendInstance(inst) {
+  inst.floor++;
+  inst.current = generateFloor(inst.floor, Math.floor(Math.random() * 1e9), inst.members.size);
+  for (const key of inst.members.keys()) {
+    const mp = playerByAccount(key);
+    if (!mp || mp.instanceId !== inst.id) continue;
+    const wasDowned = mp.downed;
+    enterFloor(mp, inst, false);
+    if (wasDowned) mp.hp = Math.round(mp.maxHp * 0.3);
+    mp.profile.bestFloor = Math.max(mp.profile.bestFloor, inst.floor);
+    saveSoon(mp);
+    sendTo(mp.id, 'floor', {
+      dungeon: floorView(inst), player: publicPlayer(mp),
+      players: visiblePlayers(mp), profile: mp.profile,
+      loot: lootView(inst.members.get(key)),
+    });
+  }
+  const party = inst.partyId ? parties.get(inst.partyId) : null;
+  if (party) broadcastParty(party, 'party', { party: partyView(party) });
 }
 
-// 作業チケット: 作業開始時に署名付きで発行し、完了送信がデプロイ再起動や
-// メンテナンスで失敗しても、再入室後に同じtxIdで再送して確定できる。
-// 秘密は既存の環境変数から派生させる（値は出さない）。
-function ticketSecret() {
-  const base = process.env.SESSION_SECRET || process.env.DISCORD_CLIENT_SECRET
-    || process.env.COIN_SYNC_SECRET || '';
-  if (base) return crypto.createHash('sha256').update('clean-work-ticket:' + base).digest('hex');
-  if (!ticketSecret._boot) ticketSecret._boot = crypto.randomBytes(32).toString('hex');
-  return ticketSecret._boot;
+// ================= 敵AI（サーバー権威） =================
+function enemyTick() {
+  const now = Date.now();
+  for (const inst of [...instances.values()]) {
+    const alive = aliveMembers(inst);
+    // 誰もいない（全員切断）インスタンスは5分で破棄＝財宝没収
+    const anyOnline = [...inst.members.keys()].some((k) => {
+      const mp = playerByAccount(k);
+      return mp && mp.instanceId === inst.id;
+    });
+    if (!anyOnline) {
+      if (!inst.emptySince) inst.emptySince = now;
+      if (now - inst.emptySince > 5 * 60 * 1000) destroyInstance(inst);
+      continue;
+    }
+    inst.emptySince = 0;
+    // MP自然回復
+    for (const { player: mp } of alive) {
+      mp.mp = Math.min(100, mp.mp + 1.6);
+    }
+    let moved = false;
+    for (const e of inst.current.enemies) {
+      if (e.dead || alive.length === 0) continue;
+      // ターゲット: 挑発優先、煙幕中は狙わない、それ以外は最寄り
+      let target = null;
+      if (e.tauntKey && e.tauntUntil > now) {
+        const tp = playerByAccount(e.tauntKey);
+        if (tp && tp.instanceId === inst.id && !tp.downed) target = tp;
+      }
+      if (!target) {
+        let best = 1e9;
+        for (const { player: mp } of alive) {
+          if (mp.smokeUntil && mp.smokeUntil > now) continue;
+          const d = Math.hypot(mp.x - e.x, mp.z - e.z);
+          if (d < best) { best = d; target = mp; }
+        }
+        if (best > 17 && e.kind !== 'boss') target = null; // 索敵範囲外は待機
+      }
+      if (!target) continue;
+      const dx = target.x - e.x;
+      const dz = target.z - e.z;
+      const dist = Math.hypot(dx, dz) || 0.001;
+      e.ry = Math.atan2(dx, dz);
+      const wantRange = e.kind === 'ranged' ? Math.max(6, e.range - 2.5) : e.range * 0.85;
+      if (dist > wantRange) {
+        const slow = e.slowUntil > now ? 0.45 : 1;
+        const step = e.speed * slow * (ENEMY_TICK_MS / 1000);
+        const nx = e.x + (dx / dist) * Math.min(step, dist - wantRange + 0.4);
+        const nz = e.z + (dz / dist) * Math.min(step, dist - wantRange + 0.4);
+        if (isWalkable(inst, nx, nz)) { e.x = nx; e.z = nz; moved = true; }
+        else if (isWalkable(inst, nx, e.z)) { e.x = nx; moved = true; }
+        else if (isWalkable(inst, e.x, nz)) { e.z = nz; moved = true; }
+      } else if (e.kind === 'ranged' && dist < 4) {
+        // 遠距離敵は距離を取る
+        const step = e.speed * 0.8 * (ENEMY_TICK_MS / 1000);
+        const nx = e.x - (dx / dist) * step;
+        const nz = e.z - (dz / dist) * step;
+        if (isWalkable(inst, nx, nz)) { e.x = nx; e.z = nz; moved = true; }
+      }
+      // 攻撃
+      if (dist <= e.range + 0.6 && now - e.lastAtkAt >= e.atkCdMs) {
+        if (e.kind === 'ranged' && !hasLineOfSight(inst, e.x, e.z, target.x, target.z)) {
+          // 壁越しは撃たない
+        } else {
+          e.lastAtkAt = now;
+          broadcastInstance(inst, 'enemyAttack', {
+            enemyId: e.id, kind: e.kind, x: e.x, z: e.z,
+            targetId: target.id, tx: target.x, tz: target.z,
+          });
+          damagePlayer(inst, target, e.atk, e.name);
+        }
+      }
+    }
+    if (moved || alive.length) {
+      broadcastInstance(inst, 'enemies', {
+        enemies: inst.current.enemies.filter((e) => !e.dead).map(publicEnemy),
+        players: alive.map(({ player: mp }) => publicPlayer(mp)),
+      });
+    }
+  }
 }
-function signWorkTicket(payload) {
-  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const sig = crypto.createHmac('sha256', ticketSecret()).update(body).digest('base64url');
-  return body + '.' + sig;
+setInterval(enemyTick, ENEMY_TICK_MS).unref();
+
+// 放置プレイヤー掃除・パーティ整理
+function tick() {
+  const now = Date.now();
+  for (const p of [...players.values()]) {
+    if (now - p.lastSeen > 45000) removePlayer(p.id, 'timeout');
+  }
+  for (const party of [...parties.values()]) {
+    for (const key of [...party.members]) {
+      if (!playerByAccount(key)) {
+        // 切断メンバーは残す（再接続で復帰）。全員いなければ解散。
+      }
+    }
+    const anyOnline = [...party.members].some((k) => playerByAccount(k));
+    if (!anyOnline) {
+      if (!party.emptySince) party.emptySince = now;
+      if (now - party.emptySince > 5 * 60 * 1000) {
+        partyByCode.delete(party.code);
+        parties.delete(party.id);
+      }
+    } else party.emptySince = 0;
+  }
 }
-function verifyWorkTicket(token) {
-  if (!token || typeof token !== 'string' || token.length > 2000) return null;
-  const dot = token.lastIndexOf('.');
-  if (dot <= 0) return null;
-  const body = token.slice(0, dot);
-  const expect = crypto.createHmac('sha256', ticketSecret()).update(body).digest('base64url');
-  const a = Buffer.from(token.slice(dot + 1)); const b = Buffer.from(expect);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
-  try {
-    const d = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
-    if (!d || d.v !== 1 || !JOB_TYPE_MAP.has(d.type)) return null;
-    if (!Number.isFinite(d.reward) || d.reward < 0 || d.reward > 100000) return null;
-    if (!Number.isFinite(d.exp) || d.exp <= Date.now()) return null;
-    if (!Number.isFinite(d.startedAt) || !Number.isFinite(d.durationMs)) return null;
-    return d;
-  } catch (_) { return null; }
-}
+setInterval(tick, 5000).unref();
 
 function removePlayer(id, reason) {
   const p = players.get(id);
   if (!p) return;
   players.delete(id);
-  // 作業中ジョブのロックと受注中の依頼を解放
-  for (const j of jobs.values()) {
-    if (j.claimedBy === id) {
-      j.claimedBy = null; j.claimExpiresAt = 0;
-      broadcast('job', { action: 'claim', job: publicJob(j) });
-    }
-    if (j.isRequest && j.acceptedBy === id) {
-      j.acceptedBy = null; j.acceptExpiresAt = 0;
-      broadcast('request', { action: 'release', request: publicJob(j) });
-    }
-  }
-  for (const n of npcs.values()) {
-    if (n.claimedBy === id) { n.claimedBy = null; n.claimExpiresAt = 0; }
-  }
-  if (policeEvent && policeEvent.claimedBy === id) {
-    policeEvent.claimedBy = null; policeEvent.claimExpiresAt = 0;
-    broadcast('rp', { kind: 'policeEvent', event: publicPoliceEvent() });
-  }
-  broadcast('leave', { id, name: p.name, reason: reason || 'leave' });
+  broadcastScope(p, 'leave', { id, name: p.name, reason: reason || 'leave' });
+  // ダンジョンの席と財宝は切断猶予中保持（再接続で復帰、5分で没収）
+  const party = partyOf(p);
+  if (party) broadcastParty(party, 'party', { party: partyView(party) });
 }
-
-// 定期処理: 期限切れ・ロック解放・補充・放置掃除
-function tick() {
-  const now = Date.now();
-  for (const job of [...jobs.values()]) {
-    if (job.claimedBy && job.claimExpiresAt && now > job.claimExpiresAt) {
-      const worker = players.get(job.claimedBy);
-      if (worker && worker.currentJobId === job.id) worker.currentJobId = null;
-      job.claimedBy = null; job.claimExpiresAt = 0;
-      broadcast('job', { action: 'claim', job: publicJob(job) });
-    }
-    if (job.isRequest && job.acceptedBy && job.acceptExpiresAt && now > job.acceptExpiresAt
-        && job.claimedBy !== job.acceptedBy) {
-      job.acceptedBy = null; job.acceptExpiresAt = 0;
-      broadcast('request', { action: 'release', request: publicJob(job) });
-    }
-    if (now > job.expiresAt && !job.claimedBy) removeJob(job, 'expire');
-  }
-  refillJobs();
-  for (const p of [...players.values()]) {
-    if (now - p.lastSeen > 45000) { removePlayer(p.id, 'timeout'); continue; }
-    refreshWanted(p);
-    if (p.profile.jailedUntil && p.profile.jailedUntil <= now) releaseFromJail(p);
-    // 警察の巡回給料: 期間内に3区画以上回っていたら支払う
-    if (p.profile.role === 'police' && !isJailed(p)
-        && p.patrolSince && now - p.patrolSince >= PATROL_INTERVAL_MS
-        && p.patrolDistricts && p.patrolDistricts.size >= 3) {
-      p.patrolDistricts.clear();
-      p.patrolSince = now;
-      p.profile.totalEarned += RP.POLICE.patrolPay;
-      withAccountLock(p.accountKey, async () => {
-        await applyCoins(p, RP.POLICE.patrolPay, 'patrol', '警察の巡回給料',
-          'patrol:' + now + ':' + crypto.randomBytes(4).toString('hex'), null, null);
-        await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
-        broadcast('rp', { kind: 'patrolPay', playerId: p.id, reward: RP.POLICE.patrolPay });
-      }).catch(() => {});
-    }
-  }
-}
-setInterval(tick, TICK_MS).unref();
-// 依頼掲示板: 3〜5分ごとに1件（最大3件）。起動時に1件置いておく。
-(function requestLoop() {
-  const interval = envNum('CLEAN_REQUEST_INTERVAL_MS', 0)
-    || randInt(3 * 60 * 1000, 5 * 60 * 1000);
-  setTimeout(() => { spawnRequest(); requestLoop(); }, interval).unref();
-})();
-refillJobs();
-spawnRequest();
 
 // ================= HTTP =================
 function authPlayer(body) {
@@ -1399,10 +1551,12 @@ const server = http.createServer(async (req, res) => {
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no',
       });
+      const inst = p.instanceId ? instances.get(p.instanceId) : null;
       res.write(`event: init\ndata: ${JSON.stringify({
-        players: [...players.values()].map(publicPlayer),
-        jobs: jobList(), gauge, requests: requestList(), serverTime: Date.now(),
-        npcs: npcList(), policeEvent: publicPoliceEvent(),
+        players: visiblePlayers(p), serverTime: Date.now(),
+        party: partyView(partyOf(p)),
+        dungeon: inst ? floorView(inst) : null,
+        loot: inst ? lootView(inst.members.get(p.accountKey)) : null,
         version: APP_VERSION, maintenance: maintenanceView(),
       })}\n\n`);
       const client = { res, playerId: id };
@@ -1443,45 +1597,64 @@ const server = http.createServer(async (req, res) => {
           const startCoins = Math.max(0, Math.floor(Number(process.env.CLEAN_START_COINS) || 0));
           if (startCoins) mem.guestCoins.set(accountKey, startCoins);
         }
-        // 刑期・配達の期限切れ整理、★減衰
-        if (profile.jailedUntil && profile.jailedUntil <= Date.now()) profile.jailedUntil = 0;
-        if (profile.delivery && Date.now() - profile.delivery.startedAt > 10 * 60 * 1000) {
-          profile.delivery = null;
+        // 同じアカウントの既存プレイヤーは置き換え（場所・パーティ・ダンジョン席を引き継ぐ）
+        let old = null;
+        for (const o of [...players.values()]) {
+          if (o.accountKey === accountKey) { old = o; players.delete(o.id); }
         }
-        if (profile.wanted) {
-          const d = RP.decayWanted(profile.wanted, profile.wantedUpdatedAt, Date.now(), WANTED_DECAY_MS);
-          profile.wanted = d.stars; profile.wantedUpdatedAt = d.updatedAt;
-        }
-        // 同じアカウントの既存プレイヤーは置き換え（位置を引き継ぐ）
-        let spawn = null;
-        for (const old of [...players.values()]) {
-          if (old.accountKey === accountKey) { spawn = { x: old.x, z: old.z }; removePlayer(old.id, 'rejoin'); }
-        }
-        const angle = Math.random() * Math.PI * 2;
         const p = {
           id: crypto.randomUUID(),
           token: crypto.randomBytes(16).toString('hex'),
           accountKey, discordId, name, color: profile.color, profile,
-          x: profile.jailedUntil > Date.now() ? RP_SPOTS.jail.x
-            : spawn ? spawn.x : Math.cos(angle) * 4,
-          z: profile.jailedUntil > Date.now() ? RP_SPOTS.jail.z
-            : spawn ? spawn.z : Math.sin(angle) * 4,
-          ry: 0, moving: false, running: false,
+          x: TOWN.spawn.x, z: TOWN.spawn.z, ry: 0,
+          moving: false, running: false,
+          zone: 'town', instanceId: null, floor: 0, downed: false,
+          hp: 1, maxHp: 1, mp: 100,
+          partyId: old ? old.partyId : null,
           lastSeen: Date.now(), lastMoveAt: Date.now(), lastChatAt: 0,
-          currentJobId: null, workStartedAt: 0, workDurationMs: 0,
-          rpSession: null, lastPickpocketAt: 0, lastFenceAt: 0, lastJailLaborAt: 0,
-          patrolDistricts: new Set(), patrolSince: Date.now(),
+          lastAtkAt: 0, skillAt: {}, shieldUntil: 0, smokeUntil: 0,
+          saveTimer: null,
         };
+        p.maxHp = statsOf(p).maxHp;
+        p.hp = p.maxHp;
+        // パーティ復帰
+        if (p.partyId && !parties.has(p.partyId)) p.partyId = null;
+        if (!p.partyId) {
+          for (const party of parties.values()) {
+            if (party.members.has(accountKey)) { p.partyId = party.id; break; }
+          }
+        }
         players.set(p.id, p);
+        // ダンジョン席への復帰（切断猶予中）
+        const instId = instanceByAccount.get(accountKey);
+        const inst = instId ? instances.get(instId) : null;
+        let restored = false;
+        if (inst && inst.members.has(accountKey)) {
+          if (old && old.instanceId === inst.id) {
+            p.zone = 'dungeon'; p.instanceId = inst.id; p.floor = inst.floor;
+            p.x = old.x; p.z = old.z; p.hp = Math.max(1, old.hp);
+            p.mp = old.mp; p.downed = old.downed;
+            restored = true;
+          } else {
+            enterFloor(p, inst, false);
+            restored = true;
+          }
+          inst.members.get(accountKey).lastSeenAt = Date.now();
+        } else if (old && old.zone === 'town') {
+          p.x = old.x; p.z = old.z;
+        }
         await saveProfile(accountKey, discordId, name, profile).catch(() => {});
         const view = await balanceView(p);
-        broadcast('join', { player: publicPlayer(p) }, p.id);
+        broadcastScope(p, 'join', { player: publicPlayer(p) }, p.id);
+        const party = partyOf(p);
+        if (party) broadcastParty(party, 'party', { party: partyView(party) });
         return sendJson(res, 200, {
           ok: true, id: p.id, token: p.token, player: publicPlayer(p),
-          players: [...players.values()].map(publicPlayer),
-          jobs: jobList(), gauge, requests: requestList(),
+          players: visiblePlayers(p),
           profile, ...view, catalog: CATALOG, serverTime: Date.now(),
-          rp: rpState(p), npcs: npcList(), policeEvent: publicPoliceEvent(),
+          party: partyView(party),
+          dungeon: restored && inst ? floorView(inst) : null,
+          loot: restored && inst ? lootView(inst.members.get(accountKey)) : null,
           isAdmin: isAdminPlayer(p),
           version: APP_VERSION, maintenance: maintenanceView(),
         });
@@ -1495,13 +1668,14 @@ const server = http.createServer(async (req, res) => {
           error: 'メンテナンス中です。しばらく待ってね',
         });
       }
+      const myInst = () => (p.instanceId ? instances.get(p.instanceId) : null);
 
       if (pathname === '/api/move') {
+        if (p.downed) return sendJson(res, 200, { ok: true, x: p.x, z: p.z, downed: true });
         const now = Date.now();
         const dt = Math.min(2, Math.max(0, (now - p.lastMoveAt) / 1000));
-        // 荷物を持っている間は少し遅い（配達の速さボーナスと釣り合い）
-        const speedCap = p.profile.delivery ? 9 : MAX_SPEED;
-        const allowance = speedCap * SPEED_MULT * dt + 1.5;
+        const speedCap = p.running ? MAX_SPEED : Math.max(9, statsOf(p).speed + 1.5);
+        const allowance = speedCap * SPEED_MULT * dt + 1.2;
         let nx = Number(body.x); let nz = Number(body.z);
         if (!Number.isFinite(nx)) nx = p.x;
         if (!Number.isFinite(nz)) nz = p.z;
@@ -1511,27 +1685,26 @@ const server = http.createServer(async (req, res) => {
           nx = p.x + dx * (allowance / dist);
           nz = p.z + dz * (allowance / dist);
         }
-        const r = Math.hypot(nx, nz);
-        if (r > WORLD_RADIUS) { nx *= WORLD_RADIUS / r; nz *= WORLD_RADIUS / r; }
-        // 収監中は刑務所の範囲から出られない
-        if (isJailed(p)) {
-          const jx = nx - RP_SPOTS.jail.x, jz = nz - RP_SPOTS.jail.z;
-          const jd = Math.hypot(jx, jz);
-          if (jd > 6) { nx = RP_SPOTS.jail.x + jx / jd * 6; nz = RP_SPOTS.jail.z + jz / jd * 6; }
+        if (p.zone === 'town') {
+          const r = Math.hypot(nx, nz);
+          if (r > TOWN_RADIUS) { nx *= TOWN_RADIUS / r; nz *= TOWN_RADIUS / r; }
+        } else {
+          const inst = myInst();
+          if (!inst) { respawnToTown(p); return sendJson(res, 200, { ok: true, x: p.x, z: p.z, zone: 'town' }); }
+          // 壁抜け防止: 目標が壁なら軸ごとに滑らせる
+          if (!isWalkable(inst, nx, nz)) {
+            if (isWalkable(inst, nx, p.z)) nz = p.z;
+            else if (isWalkable(inst, p.x, nz)) nx = p.x;
+            else { nx = p.x; nz = p.z; }
+          }
         }
         p.x = Math.round(nx * 100) / 100;
         p.z = Math.round(nz * 100) / 100;
-        // 警察の巡回: 入った区画を記録
-        if (p.profile.role === 'police' && !isJailed(p)) {
-          for (const d of DISTRICTS) {
-            if (Math.hypot(p.x - d.x, p.z - d.z) <= d.radius) p.patrolDistricts.add(d.id);
-          }
-        }
         if (Number.isFinite(Number(body.ry))) p.ry = Number(body.ry);
         p.moving = !!body.moving;
         p.running = !!body.running;
         p.lastMoveAt = now;
-        broadcast('move', { player: publicPlayer(p) }, p.id);
+        broadcastScope(p, 'move', { player: publicPlayer(p) }, p.id);
         return sendJson(res, 200, { ok: true, x: p.x, z: p.z });
       }
       if (pathname === '/api/chat') {
@@ -1540,795 +1713,565 @@ const server = http.createServer(async (req, res) => {
         const now = Date.now();
         if (now - p.lastChatAt < 400) return sendJson(res, 429, { ok: false, error: 'too fast' });
         p.lastChatAt = now;
-        broadcast('chat', { id: p.id, name: p.name, color: p.color, text, ts: now });
+        broadcastScope(p, 'chat', { id: p.id, name: p.name, color: p.color, text, ts: now });
         return sendJson(res, 200, { ok: true });
       }
       if (pathname === '/api/heartbeat') {
-        refreshWanted(p);
-        if (p.profile.jailedUntil && p.profile.jailedUntil <= Date.now()) releaseFromJail(p);
+        const inst = myInst();
         return sendJson(res, 200, {
-          ok: true, playerIds: [...players.keys()], serverTime: Date.now(),
+          ok: true, playerIds: visiblePlayers(p).map((o) => o.id),
+          serverTime: Date.now(),
           version: APP_VERSION, maintenance: maintenanceView(),
-          rp: rpState(p), player: publicPlayer(p),
+          player: publicPlayer(p), party: partyView(partyOf(p)),
+          loot: inst ? lootView(inst.members.get(p.accountKey)) : null,
         });
       }
       if (pathname === '/api/leave') {
         removePlayer(p.id, 'leave');
         return sendJson(res, 200, { ok: true });
       }
-
-      if (pathname === '/api/request/accept') {
-        const job = jobs.get(body.requestId);
-        if (!job || !job.isRequest) return sendJson(res, 404, { ok: false, error: 'その依頼はもうないよ' });
-        if (job.acceptedBy && job.acceptedBy !== p.id) {
-          return sendJson(res, 409, { ok: false, error: '他の人が受注中だよ' });
-        }
-        job.acceptedBy = p.id;
-        job.acceptExpiresAt = Date.now() + 10 * 60 * 1000;
-        job.expiresAt = Math.max(job.expiresAt, job.acceptExpiresAt);
-        broadcast('request', { action: 'accept', request: publicJob(job) });
-        return sendJson(res, 200, { ok: true, request: publicJob(job), job: publicJob(job) });
+      if (pathname === '/api/state') {
+        const inst = myInst();
+        const view = await balanceView(p);
+        return sendJson(res, 200, {
+          ok: true, player: publicPlayer(p), players: visiblePlayers(p),
+          profile: p.profile, ...view, party: partyView(partyOf(p)),
+          dungeon: inst ? floorView(inst) : null,
+          loot: inst ? lootView(inst.members.get(p.accountKey)) : null,
+          version: APP_VERSION, maintenance: maintenanceView(),
+        });
       }
 
-      if (pathname === '/api/job/start') {
-        if (isJailed(p)) {
-          return sendJson(res, 409, { ok: false, error: '刑務所にいる間は仕事できないよ。清掃作業で刑期を短くしよう' });
+      // ---- 職業変更（いつでも可） ----
+      if (pathname === '/api/class/set') {
+        const cls = CLASS_MAP.get(body.classId);
+        if (!cls) return sendJson(res, 400, { ok: false, error: 'その職業はないよ' });
+        const ratio = p.maxHp > 0 ? p.hp / p.maxHp : 1;
+        p.profile.classId = cls.id;
+        p.maxHp = statsOf(p).maxHp;
+        p.hp = Math.max(1, Math.round(p.maxHp * ratio));
+        if (p.downed) p.hp = 0;
+        await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
+        broadcastScope(p, 'playerHp', { player: publicPlayer(p) });
+        const party = partyOf(p);
+        if (party) broadcastParty(party, 'party', { party: partyView(party) });
+        return sendJson(res, 200, { ok: true, profile: p.profile, player: publicPlayer(p) });
+      }
+
+      // ---- パーティ ----
+      if (pathname === '/api/party/create') {
+        if (partyOf(p)) return sendJson(res, 409, { ok: false, error: 'すでにパーティに入っているよ' });
+        let code = '';
+        const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+        do {
+          code = Array.from({ length: 6 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
+        } while (partyByCode.has(code));
+        const party = {
+          id: crypto.randomUUID(), code, leaderKey: p.accountKey,
+          members: new Set([p.accountKey]), emptySince: 0,
+        };
+        parties.set(party.id, party);
+        partyByCode.set(code, party.id);
+        p.partyId = party.id;
+        return sendJson(res, 200, { ok: true, party: partyView(party) });
+      }
+      if (pathname === '/api/party/join') {
+        if (partyOf(p)) return sendJson(res, 409, { ok: false, error: 'すでにパーティに入っているよ。先に抜けてね' });
+        const code = String(body.code || '').trim().toUpperCase();
+        const party = parties.get(partyByCode.get(code));
+        if (!party) return sendJson(res, 404, { ok: false, error: 'その招待コードのパーティはないよ' });
+        if (party.members.size >= PARTY_MAX) {
+          return sendJson(res, 409, { ok: false, error: `パーティは最大${PARTY_MAX}人までだよ` });
         }
-        const job = jobs.get(body.jobId);
-        if (!job) return sendJson(res, 404, { ok: false, error: 'その仕事はもうないよ' });
-        const t = JOB_TYPE_MAP.get(job.type);
-        if (job.isRequest && job.acceptedBy !== p.id) {
-          return sendJson(res, 409, { ok: false, error: '先に依頼を受注してね' });
+        party.members.add(p.accountKey);
+        p.partyId = party.id;
+        broadcastParty(party, 'party', { party: partyView(party) });
+        broadcastParty(party, 'feed', { text: `🎉 ${p.name} がパーティに合流した！` });
+        // 進行中ダンジョンがあれば合流できることを知らせる
+        return sendJson(res, 200, { ok: true, party: partyView(party) });
+      }
+      if (pathname === '/api/party/leave') {
+        const party = partyOf(p);
+        if (!party) return sendJson(res, 409, { ok: false, error: 'パーティに入っていないよ' });
+        if (p.zone === 'dungeon') {
+          return sendJson(res, 409, { ok: false, error: 'ダンジョンの中では抜けられないよ。帰還してからね' });
         }
-        if (job.claimedBy && job.claimedBy !== p.id) {
-          return sendJson(res, 409, { ok: false, error: '他の人が作業中だよ' });
+        party.members.delete(p.accountKey);
+        p.partyId = null;
+        if (party.leaderKey === p.accountKey && party.members.size) {
+          party.leaderKey = [...party.members][0];
         }
-        if (p.currentJobId && p.currentJobId !== job.id) {
-          return sendJson(res, 409, { ok: false, error: 'いまの仕事を終えてからにしてね' });
+        if (!party.members.size) {
+          partyByCode.delete(party.code);
+          parties.delete(party.id);
+        } else {
+          broadcastParty(party, 'party', { party: partyView(party) });
         }
-        if (Math.hypot(p.x - job.x, p.z - job.z) > 6) {
-          return sendJson(res, 400, { ok: false, error: '仕事の場所まで近づいてね' });
+        return sendJson(res, 200, { ok: true, party: null });
+      }
+
+      // ---- ダンジョン出発・合流 ----
+      if (pathname === '/api/dungeon/start') {
+        if (p.zone === 'dungeon') return sendJson(res, 409, { ok: false, error: 'すでにダンジョンの中だよ' });
+        if (Math.hypot(p.x - TOWN.entrance.x, p.z - TOWN.entrance.z) > 9) {
+          return sendJson(res, 400, { ok: false, error: 'ダンジョン入口（北のポータル）まで近づいてね' });
         }
-        if (p.profile.level < t.levelReq) {
-          return sendJson(res, 409, { ok: false, error: `Lv${t.levelReq}から作業できるよ` });
+        const party = partyOf(p);
+        let members = [p];
+        if (party) {
+          const active = [...instances.values()].find((i) => i.partyId === party.id);
+          if (active) {
+            return sendJson(res, 409, {
+              ok: false, error: 'パーティはすでに潜っているよ。「合流」から入ってね',
+              party: partyView(party),
+            });
+          }
+          // 街にいるパーティメンバー全員で出発（切断中・別場所は置いていく＝後から合流可）
+          members = [...party.members]
+            .map((k) => playerByAccount(k))
+            .filter((mp) => mp && mp.zone === 'town');
+          if (!members.includes(p)) members.push(p);
         }
-        if (bestUnlockRank(p.profile, t.category) < t.rank) {
-          const need = TOOL_MAP.get(t.toolReq);
-          return sendJson(res, 409, {
-            ok: false,
-            error: `ランク${t.rank}の仕事には「${need ? need.name : '上位の道具'}」級の道具がいるよ（素材で強化）`,
+        const inst = startInstance(members, party ? party.id : null);
+        for (const mp of members) {
+          if (mp.id !== p.id) {
+            sendTo(mp.id, 'floor', {
+              dungeon: floorView(inst), player: publicPlayer(mp),
+              players: visiblePlayers(mp), profile: mp.profile,
+              loot: lootView(inst.members.get(mp.accountKey)),
+              started: true,
+            });
+          }
+        }
+        if (party) broadcastParty(party, 'party', { party: partyView(party) });
+        return sendJson(res, 200, {
+          ok: true, dungeon: floorView(inst), player: publicPlayer(p),
+          players: visiblePlayers(p), profile: p.profile,
+          loot: lootView(inst.members.get(p.accountKey)),
+          party: partyView(party),
+        });
+      }
+      if (pathname === '/api/dungeon/join') {
+        // 進行中パーティへの途中合流
+        if (p.zone === 'dungeon') return sendJson(res, 409, { ok: false, error: 'すでにダンジョンの中だよ' });
+        const party = partyOf(p);
+        if (!party) return sendJson(res, 409, { ok: false, error: 'パーティに入ってから合流してね' });
+        const inst = [...instances.values()].find((i) => i.partyId === party.id);
+        if (!inst) return sendJson(res, 404, { ok: false, error: '進行中のダンジョンはないよ' });
+        if (!inst.members.has(p.accountKey)) {
+          if (inst.members.size >= PARTY_MAX) {
+            return sendJson(res, 409, { ok: false, error: 'ダンジョンは満員だよ' });
+          }
+          inst.members.set(p.accountKey, { loot: emptyLoot(), joinedAt: Date.now(), lastSeenAt: Date.now() });
+          p.profile.dungeonRuns++;
+          p.profile.bestFloor = Math.max(p.profile.bestFloor, inst.floor);
+          saveSoon(p);
+        }
+        instanceByAccount.set(p.accountKey, inst.id);
+        enterFloor(p, inst, true);
+        broadcastInstance(inst, 'join', { player: publicPlayer(p) });
+        broadcastParty(party, 'party', { party: partyView(party) });
+        return sendJson(res, 200, {
+          ok: true, dungeon: floorView(inst), player: publicPlayer(p),
+          players: visiblePlayers(p), profile: p.profile,
+          loot: lootView(inst.members.get(p.accountKey)),
+          party: partyView(party),
+        });
+      }
+      if (pathname === '/api/dungeon/descend') {
+        const inst = myInst();
+        if (!inst || p.zone !== 'dungeon') return sendJson(res, 409, { ok: false, error: 'ダンジョンの中じゃないよ' });
+        if (p.downed) return sendJson(res, 409, { ok: false, error: '倒れている間は降りられないよ' });
+        if (inst.floor >= MAX_FLOOR) {
+          return sendJson(res, 409, { ok: false, error: 'ここが最深部だよ。ポータルから帰還しよう' });
+        }
+        if (inst.current.bossAlive) {
+          return sendJson(res, 409, { ok: false, error: 'ボスを倒すまで階段は開かないよ' });
+        }
+        const s = inst.current.stairs;
+        if (Math.hypot(p.x - s.x, p.z - s.z) > 4.5) {
+          return sendJson(res, 400, { ok: false, error: '階段まで近づいてね' });
+        }
+        descendInstance(inst);
+        return sendJson(res, 200, {
+          ok: true, dungeon: floorView(inst), player: publicPlayer(p),
+          players: visiblePlayers(p), profile: p.profile,
+          loot: lootView(inst.members.get(p.accountKey)),
+        });
+      }
+      if (pathname === '/api/dungeon/return') {
+        // 帰還して換金。txId冪等（再送しても二重換金しない）。
+        const txId = validTxId(body.txId);
+        if (!txId) return sendJson(res, 400, { ok: false, error: 'txId が必要だよ' });
+        const useSmoke = !!body.useSmoke;
+        const fingerprint = 'return:' + (useSmoke ? 'smoke' : 'portal');
+        const out = await withAccountLock(p.accountKey, async () => {
+          const replay = await txReplay(txId, p.accountKey, p.discordId, 'dungeon_return', fingerprint);
+          if (replay && replay.conflict) return { status: 409, data: { ok: false, error: 'その取引IDはもう使われているよ。もう一度試してね' } };
+          if (replay && replay.dup) return { status: 200, data: replay.dup };
+          const inst = myInst();
+          if (!inst || p.zone !== 'dungeon') {
+            return { status: 409, data: { ok: false, error: 'ダンジョンの中じゃないよ' } };
+          }
+          if (p.downed) {
+            return { status: 409, data: { ok: false, error: '倒れている間は帰還できないよ。仲間に起こしてもらってね' } };
+          }
+          if (useSmoke) {
+            if ((p.profile.consumables.smoke || 0) < 1) {
+              return { status: 409, data: { ok: false, error: '帰還の煙玉を持っていないよ' } };
+            }
+          } else {
+            const portal = inst.current.portal;
+            if (Math.hypot(p.x - portal.x, p.z - portal.z) > 5) {
+              return { status: 400, data: { ok: false, error: '帰還ポータルまで近づいてね（煙玉ならどこからでも）' } };
+            }
+          }
+          const member = inst.members.get(p.accountKey);
+          const loot = member ? member.loot : emptyLoot();
+          const banked = loot.coins;
+          const cleared = inst.floor >= MAX_FLOOR && !inst.current.bossAlive;
+          // 素材・図鑑をプロフィールへ確定
+          for (const k of ['screw', 'sparkle', 'gem']) {
+            p.profile.materials[k] += loot.materials[k] || 0;
+          }
+          const newTreasures = [];
+          for (const t of loot.treasures) {
+            if (!p.profile.collection[t.id]) newTreasures.push(t.id);
+            p.profile.collection[t.id] = (p.profile.collection[t.id] || 0) + 1;
+          }
+          if (useSmoke) p.profile.consumables.smoke--;
+          p.profile.totalBanked += banked;
+          p.profile.totalEarned += banked;
+          if (cleared) p.profile.dungeonClears++;
+          const before = await balanceView(p);
+          const result = {
+            ok: true, banked, floor: inst.floor, cleared,
+            materials: { ...loot.materials },
+            treasures: loot.treasures.map((t) => ({ id: t.id, name: t.name, icon: t.icon, rarity: t.rarity, value: t.value })),
+            newTreasures,
+            profile: JSON.parse(JSON.stringify(p.profile)),
+            balance: before.balance + banked,
+            pendingDelta: before.pendingDelta + (p.discordId ? banked : 0),
+          };
+          const applied = await applyCoins(p, banked, 'dungeon_return',
+            `ダンジョン地下${inst.floor}階から帰還・財宝換金`, txId, result, fingerprint);
+          if (!applied) return { status: 409, data: { ok: false, error: 'その取引IDはもう使われているよ。もう一度試してね' } };
+          txResults.set(txId, { accountKey: p.accountKey, kind: 'dungeon_return', fingerprint, result });
+          await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
+          // インスタンスから離脱（残りの仲間は続行できる）
+          inst.members.delete(p.accountKey);
+          if (instanceByAccount.get(p.accountKey) === inst.id) instanceByAccount.delete(p.accountKey);
+          const party = partyOf(p);
+          respawnToTown(p);
+          result.player = publicPlayer(p);
+          result.players = visiblePlayers(p);
+          result.party = partyView(party);
+          if (inst.members.size === 0) destroyInstance(inst);
+          else broadcastInstance(inst, 'leave', { id: p.id, name: p.name, reason: 'return' });
+          if (party) broadcastParty(party, 'party', { party: partyView(party) });
+          if (cleared) feed(`🏆 ${p.name} が地下10階を制覇して財宝 ${banked.toLocaleString('ja-JP')} コインを持ち帰った！`);
+          return { status: 200, data: result };
+        });
+        return sendJson(res, out.status, out.data);
+      }
+      if (pathname === '/api/dungeon/chest') {
+        const inst = myInst();
+        if (!inst || p.zone !== 'dungeon') return sendJson(res, 409, { ok: false, error: 'ダンジョンの中じゃないよ' });
+        if (p.downed) return sendJson(res, 409, { ok: false, error: '倒れている間は開けられないよ' });
+        const chest = inst.current.chests.find((c) => c.id === body.chestId);
+        if (!chest) return sendJson(res, 404, { ok: false, error: 'その宝箱はないよ' });
+        if (chest.opened) return sendJson(res, 409, { ok: false, error: 'もう開いているよ' });
+        if (Math.hypot(p.x - chest.x, p.z - chest.z) > 4) {
+          return sendJson(res, 400, { ok: false, error: '宝箱まで近づいてね' });
+        }
+        chest.opened = true;
+        const floor = inst.floor;
+        // 罠: 盗賊は無効化。他は15%でダメージ（財宝はもらえる）
+        let trap = 0;
+        if (p.profile.classId !== 'thief' && Math.random() < 0.15) {
+          trap = Math.round((8 + floor * 3) * ENEMY_DMG_MULT);
+          p.hp = Math.max(1, p.hp - trap); // 罠では倒れない
+        }
+        // 個人ルート: 生存メンバー全員がそれぞれ財宝を得る
+        for (const { member, player: mp } of aliveMembers(inst)) {
+          const luck = (mp.profile.classId === 'thief' ? 0.6 : 0) + mp.profile.gear.lantern * 0.05;
+          const thiefBonus = mp.profile.classId === 'thief' ? 1.25 : 1;
+          const got = grantLootToMember(member, floor, {
+            coinBase: (18 + floor * 15) * thiefBonus,
+            matChance: 0.9, treasureChance: 0.12, luck,
+          });
+          sendTo(mp.id, 'loot', {
+            source: 'chest', coins: got.coins, mats: got.mats,
+            treasure: got.treasure ? { id: got.treasure.id, name: got.treasure.name, icon: got.treasure.icon, rarity: got.treasure.rarity, value: got.treasure.value } : null,
+            loot: lootView(member), profile: mp.profile,
           });
         }
-        job.claimedBy = p.id;
-        job.claimExpiresAt = Date.now() + 90 * 1000;
-        p.currentJobId = job.id;
-        p.workStartedAt = Date.now();
-        p.workDurationMs = jobDurationMs(t, p.profile);
-        broadcast('job', { action: 'claim', job: publicJob(job), by: p.id });
-        const ticket = signWorkTicket({
-          v: 1, jobId: job.id, type: job.type, reward: job.reward, bonus: job.bonus || 0,
-          isRequest: !!job.isRequest, district: job.district,
-          accountKey: p.accountKey, discordId: p.discordId,
-          startedAt: p.workStartedAt, durationMs: p.workDurationMs,
-          exp: Date.now() + 30 * 60 * 1000,
-        });
+        broadcastInstance(inst, 'chest', { chestId: chest.id, openedBy: p.name, x: chest.x, z: chest.z });
+        const member = inst.members.get(p.accountKey);
         return sendJson(res, 200, {
-          ok: true, job: publicJob(job), durationMs: p.workDurationMs, mini: t.mini, ticket,
+          ok: true, trap, player: publicPlayer(p),
+          loot: lootView(member), profile: p.profile,
         });
       }
 
-      if (pathname === '/api/job/complete') {
-        const txId = validTxId(body.txId) || ('job:' + crypto.randomBytes(8).toString('hex'));
-        const fingerprint = 'job:' + String(body.jobId || '');
+      // ---- 戦闘アクション（通常攻撃・スキル。ダメージはサーバー計算） ----
+      if (pathname === '/api/dungeon/action') {
+        const inst = myInst();
+        if (!inst || p.zone !== 'dungeon') return sendJson(res, 409, { ok: false, error: 'ダンジョンの中じゃないよ' });
+        if (p.downed) return sendJson(res, 409, { ok: false, error: '倒れているよ…仲間に起こしてもらってね' });
+        const action = String(body.action || 'attack');
+        const cls = classOf(p);
+        const st = statsOf(p);
+        const now = Date.now();
+        const enemies = inst.current.enemies.filter((e) => !e.dead);
+        const nearest = (maxRange) => {
+          let best = null; let bestD = 1e9;
+          for (const e of enemies) {
+            const d = Math.hypot(e.x - p.x, e.z - p.z);
+            if (d <= maxRange && d < bestD
+              && (st.range <= 4 || hasLineOfSight(inst, p.x, p.z, e.x, e.z))) {
+              best = e; bestD = d;
+            }
+          }
+          return best;
+        };
+        const hitEnemy = (e, mult, critForce) => {
+          const crit = critForce || Math.random() < st.crit;
+          const dmg = Math.max(1, Math.round(
+            st.atk * mult * DMG_MULT * (0.85 + Math.random() * 0.3) * (crit ? 1.8 : 1)));
+          e.hp -= dmg;
+          const killed = e.hp <= 0;
+          if (killed) e.dead = true;
+          broadcastInstance(inst, 'hit', {
+            enemyId: e.id, damage: dmg, crit, x: e.x, z: e.z,
+            hp: Math.max(0, Math.ceil(e.hp)), maxHp: e.maxHp, by: p.id,
+          });
+          if (killed) onEnemyKilled(inst, e, p);
+          return { enemyId: e.id, damage: dmg, crit, killed };
+        };
+
+        if (action === 'attack') {
+          if (now - p.lastAtkAt < st.atkCdMs * 0.85) {
+            return sendJson(res, 429, { ok: false, error: '攻撃の間隔が短すぎるよ', cdMs: st.atkCdMs });
+          }
+          const target = nearest(st.range + 1.2);
+          if (!target) return sendJson(res, 400, { ok: false, error: '射程内に敵がいないよ' });
+          p.lastAtkAt = now;
+          p.ry = Math.atan2(target.x - p.x, target.z - p.z);
+          broadcastInstance(inst, 'playerAttack', {
+            playerId: p.id, classId: cls.id, x: p.x, z: p.z,
+            tx: target.x, tz: target.z, enemyId: target.id,
+          });
+          const r = hitEnemy(target, 1, false);
+          return sendJson(res, 200, {
+            ok: true, action, hits: [r], player: publicPlayer(p),
+            loot: lootView(inst.members.get(p.accountKey)), profile: p.profile,
+          });
+        }
+
+        const skillIdx = action === 'skill1' ? 0 : action === 'skill2' ? 1 : -1;
+        if (skillIdx < 0) return sendJson(res, 400, { ok: false, error: 'そのアクションはないよ' });
+        const skill = cls.skills[skillIdx];
+        const lastAt = p.skillAt[skill.id] || 0;
+        if (now - lastAt < skill.cdMs) {
+          return sendJson(res, 429, {
+            ok: false, error: `${skill.name}はあと${Math.ceil((skill.cdMs - (now - lastAt)) / 1000)}秒`,
+            cdRemainMs: skill.cdMs - (now - lastAt),
+          });
+        }
+        if (p.mp < skill.mp) return sendJson(res, 409, { ok: false, error: 'MPが足りないよ' });
+        const hits = [];
+        let note = '';
+        // 効果ごとに前提チェック（不発でMP/CDを消費しない）
+        if (skill.id === 'cleave' || skill.id === 'frost') {
+          const around = enemies.filter((e) => Math.hypot(e.x - p.x, e.z - p.z) <= 5.5);
+          if (!around.length) return sendJson(res, 400, { ok: false, error: '周囲に敵がいないよ' });
+          p.mp -= skill.mp; p.skillAt[skill.id] = now;
+          for (const e of around) {
+            if (skill.id === 'frost') e.slowUntil = now + 4000;
+            hits.push(hitEnemy(e, skill.id === 'cleave' ? 1.7 : 1.1, false));
+          }
+        } else if (skill.id === 'taunt') {
+          p.mp -= skill.mp; p.skillAt[skill.id] = now;
+          p.shieldUntil = now + 8000;
+          for (const e of enemies) {
+            if (Math.hypot(e.x - p.x, e.z - p.z) <= 15) {
+              e.tauntKey = p.accountKey; e.tauntUntil = now + 8000;
+            }
+          }
+          note = '敵の狙いを集めた！8秒間ダメージ半減';
+        } else if (skill.id === 'fireball' || skill.id === 'backstab') {
+          const target = nearest(st.range + 1.2);
+          if (!target) return sendJson(res, 400, { ok: false, error: '射程内に敵がいないよ' });
+          p.mp -= skill.mp; p.skillAt[skill.id] = now;
+          p.ry = Math.atan2(target.x - p.x, target.z - p.z);
+          if (skill.id === 'fireball') {
+            const around = enemies.filter((e) => Math.hypot(e.x - target.x, e.z - target.z) <= 4.2);
+            for (const e of around) hits.push(hitEnemy(e, e.id === target.id ? 2.2 : 1.4, false));
+          } else {
+            hits.push(hitEnemy(target, 2.6, true));
+          }
+        } else if (skill.id === 'heal' || skill.id === 'revive') {
+          p.mp -= skill.mp; p.skillAt[skill.id] = now;
+          const healAmt = Math.round(45 + p.profile.level * 6 + p.profile.gear.weapon * 4);
+          let revived = null;
+          if (skill.id === 'revive') {
+            for (const [key] of inst.members) {
+              const mp = playerByAccount(key);
+              if (mp && mp.instanceId === inst.id && mp.downed) { revived = mp; break; }
+            }
+            if (revived) {
+              revived.downed = false;
+              revived.hp = Math.round(revived.maxHp * 0.5);
+              revived.x = p.x + 1; revived.z = p.z + 1;
+              if (!isWalkable(inst, revived.x, revived.z)) { revived.x = p.x; revived.z = p.z; }
+              broadcastInstance(inst, 'revived', { player: publicPlayer(revived), by: p.name });
+              note = `${revived.name} を起こした！`;
+            }
+          }
+          for (const { player: mp } of aliveMembers(inst)) {
+            const amt = skill.id === 'revive' && !revived ? healAmt * 2 : healAmt;
+            mp.hp = Math.min(mp.maxHp, mp.hp + amt);
+            broadcastInstance(inst, 'healed', {
+              playerId: mp.id, amount: amt, hp: Math.ceil(mp.hp), maxHp: mp.maxHp,
+            });
+          }
+          if (!note) note = skill.id === 'revive' ? '大回復した！' : 'パーティを回復した！';
+        } else if (skill.id === 'smoke') {
+          p.mp -= skill.mp; p.skillAt[skill.id] = now;
+          p.smokeUntil = now + 6000;
+          note = '煙幕！6秒間狙われない';
+        }
+        broadcastInstance(inst, 'skill', {
+          playerId: p.id, classId: cls.id, skillId: skill.id,
+          icon: skill.icon, name: skill.name, x: p.x, z: p.z,
+        });
+        broadcastInstance(inst, 'playerHp', { player: publicPlayer(p) });
+        return sendJson(res, 200, {
+          ok: true, action, skill: skill.id, hits, note,
+          player: publicPlayer(p),
+          loot: lootView(inst.members.get(p.accountKey)), profile: p.profile,
+        });
+      }
+
+      // ---- 消耗品を使う ----
+      if (pathname === '/api/item/use') {
+        const item = CONSUMABLE_MAP.get(body.itemId);
+        if (!item || item.id === 'smoke') {
+          return sendJson(res, 400, { ok: false, error: '煙玉は帰還ボタンから使ってね' });
+        }
+        if ((p.profile.consumables[item.id] || 0) < 1) {
+          return sendJson(res, 409, { ok: false, error: `${item.name}を持っていないよ` });
+        }
+        if (p.downed) return sendJson(res, 409, { ok: false, error: '倒れている間は使えないよ' });
+        p.profile.consumables[item.id]--;
+        if (item.id === 'potion') p.hp = Math.min(p.maxHp, p.hp + Math.round(p.maxHp * 0.45));
+        if (item.id === 'elixir') { p.hp = p.maxHp; p.mp = 100; }
+        await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
+        broadcastScope(p, 'playerHp', { player: publicPlayer(p) });
+        return sendJson(res, 200, { ok: true, profile: p.profile, player: publicPlayer(p) });
+      }
+
+      // ---- 装備強化（素材のみ・コイン不可・txId冪等） ----
+      if (pathname === '/api/gear/upgrade') {
+        const gear = GEAR_MAP.get(body.gearId);
+        if (!gear) return sendJson(res, 400, { ok: false, error: 'その装備はないよ' });
+        const txId = validTxId(body.txId);
+        if (!txId) return sendJson(res, 400, { ok: false, error: 'txId が必要だよ' });
+        const fingerprint = 'gear:' + gear.id;
         const out = await withAccountLock(p.accountKey, async () => {
-          const replay = await txReplay(txId, p.accountKey, p.discordId, 'job', fingerprint);
+          const replay = await txReplay(txId, p.accountKey, p.discordId, 'gear', fingerprint);
+          if (replay && replay.conflict) return { status: 409, data: { ok: false, error: 'その取引IDはもう使われているよ。もう一度試してね' } };
           if (replay && replay.dup) return { status: 200, data: replay.dup };
-          if (replay) return { status: 409, data: { ok: false, error: 'その取引IDはもう使われているよ。もう一度試してね' } };
-          let job = jobs.get(body.jobId);
-          const claimed = job && p.currentJobId === job.id && job.claimedBy === p.id;
-          let ticket = null;
-          if (!claimed) {
-            // デプロイ再起動・再入室でロックが消えた場合の救済:
-            // 作業開始時に発行した署名チケットがあれば完了を受け付ける。
-            ticket = verifyWorkTicket(body.ticket);
-            if (!ticket || ticket.jobId !== String(body.jobId || '')
-                || ticket.accountKey !== p.accountKey
-                || (ticket.discordId || null) !== (p.discordId || null)) {
-              return { status: 409, data: { ok: false, error: '作業中の仕事じゃないよ' } };
-            }
-            if (Date.now() - ticket.startedAt < ticket.durationMs * 0.8) {
-              return { status: 400, data: { ok: false, error: 'まだ作業が終わってないよ' } };
-            }
-            if (!job) {
-              job = {
-                id: ticket.jobId, type: ticket.type, district: ticket.district,
-                x: p.x, z: p.z, reward: ticket.reward, bonus: ticket.bonus || 0,
-                rank: JOB_TYPE_MAP.get(ticket.type).rank,
-                expiresAt: ticket.exp, claimedBy: p.id,
-                isRequest: !!ticket.isRequest, acceptedBy: p.id,
+          const cur = p.profile.gear[gear.id];
+          if (cur >= gear.maxLv) return { status: 409, data: { ok: false, error: 'もう最大レベルだよ' } };
+          const cost = gearCost(cur + 1);
+          for (const k of ['screw', 'sparkle', 'gem']) {
+            if (p.profile.materials[k] < cost[k]) {
+              const meta = MATERIALS.find((m) => m.id === k);
+              return {
+                status: 400,
+                data: {
+                  ok: false,
+                  error: `${meta.icon} ${meta.name}が足りないよ（${p.profile.materials[k]}/${cost[k]}）ダンジョンで集めよう`,
+                  profile: p.profile,
+                },
               };
             }
           }
-          const t = JOB_TYPE_MAP.get(job.type);
-          if (claimed) {
-            const elapsed = Date.now() - p.workStartedAt;
-            if (elapsed < p.workDurationMs * 0.8) {
-              return { status: 400, data: { ok: false, error: 'まだ作業が終わってないよ' } };
-            }
-            if (Math.hypot(p.x - job.x, p.z - job.z) > 10) {
-              return { status: 400, data: { ok: false, error: '仕事の場所から離れすぎだよ' } };
-            }
-          }
-          const baseReward = job.reward + (job.bonus || 0);
-          const reward = RP.applyRoleBonus(baseReward, p.profile, t);
-          const roleBonus = reward - baseReward;
-          const materials = materialDrop(t, job.isRequest);
-          const matPlus = RP.roleJobBonus(p.profile, t).materialPlus;
-          if (matPlus) {
-            if (t.category === 'clean') materials.sparkle += matPlus;
-            else materials.screw += matPlus;
-          }
-          const gaugeAfter = gauge + t.gauge;
-          const gaugeFull = gaugeAfter >= GAUGE_MAX;
-          const before = await balanceView(p);
-          const newProfile = JSON.parse(JSON.stringify(p.profile));
-          newProfile.materials.screw += materials.screw;
-          newProfile.materials.sparkle += materials.sparkle;
-          if (gaugeFull) { newProfile.materials.screw += 2; newProfile.materials.sparkle += 2; }
-          newProfile.xp += t.xp;
-          newProfile.level = levelFromXp(newProfile.xp);
-          newProfile.totalJobs += 1;
-          newProfile.totalEarned += reward + (gaugeFull ? GAUGE_BONUS_COINS : 0);
-          const coinGain = reward + (gaugeFull ? GAUGE_BONUS_COINS : 0);
-          const result = {
-            ok: true, reward, roleBonus, xp: t.xp, xpGained: t.xp, totalXp: newProfile.xp,
-            level: newProfile.level, levelUp: newProfile.level > p.profile.level,
-            gauge: gaugeFull ? 0 : gaugeAfter, gaugeBonus: gaugeFull,
-            materials, profile: newProfile,
-            balance: before.balance + coinGain,
-            pendingDelta: before.pendingDelta + (p.discordId ? coinGain : 0),
-            synced: false, txId,
-          };
-          const detail = job.isRequest ? `依頼「${t.label}」` : t.label;
-          const inserted = await applyCoins(p, reward, 'job', detail, txId, result, fingerprint);
-          if (!inserted) return { status: 409, data: { ok: false, error: 'その取引IDはもう使われているよ。もう一度試してね' } };
-          // 確定: プロフィール・ジョブ・ゲージ
-          p.profile = newProfile;
-          p.currentJobId = null;
-          const wasRequest = job.isRequest;
-          if (jobs.has(job.id)) removeJob(job, 'done', p.id);
-          gauge = gaugeFull ? 0 : gaugeAfter;
-          broadcast('gauge', gaugeFull ? { value: 0, bonus: GAUGE_BONUS_COINS } : { value: gauge });
-          if (gaugeFull) {
-            const bonusTx = 'gauge:' + Date.now() + ':';
-            await applyCoins(p, GAUGE_BONUS_COINS, 'gauge_bonus', 'きれいさゲージ満タンボーナス',
-              bonusTx + (p.discordId || p.accountKey), null, null);
-            for (const other of [...players.values()]) {
-              if (other.id === p.id) continue;
-              await withAccountLock(other.accountKey, async () => {
-                other.profile.materials.screw += 2;
-                other.profile.materials.sparkle += 2;
-                other.profile.totalEarned += GAUGE_BONUS_COINS;
-                await applyCoins(other, GAUGE_BONUS_COINS, 'gauge_bonus', 'きれいさゲージ満タンボーナス',
-                  bonusTx + (other.discordId || other.accountKey), null, null);
-                await saveProfile(other.accountKey, other.discordId, other.name, other.profile).catch(() => {});
-              });
-            }
-            feed(`✨ 街がピカピカ！オンライン全員に${GAUGE_BONUS_COINS}コイン＋素材ボーナス！`);
-          }
-          await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
-          txResults.set(txId, { accountKey: p.accountKey, kind: 'job', fingerprint, result });
-          refillJobs();
-          if (result.levelUp) feed(`🎉 ${p.name} が Lv${result.level} になったよ！`);
-          else if (wasRequest || t.rank >= 4) feed(`🧹 ${p.name} が「${t.label}」を完了（${reward}コイン）`);
-          return { status: 200, data: result };
-        });
-        return sendJson(res, out.status, out.data);
-      }
-
-      if (pathname === '/api/tool/buy') {
-        // 道具強化は特殊素材のみ。コイン残高は一切減らさず、台帳にも記録しない。
-        const txId = validTxId(body.txId) || ('tool:' + crypto.randomBytes(8).toString('hex'));
-        const fingerprint = 'tool:' + String(body.toolId || '');
-        const out = await withAccountLock(p.accountKey, async () => {
-          const replay = await txReplay(txId, p.accountKey, p.discordId, 'tool', fingerprint);
-          if (replay && replay.dup) return { status: 200, data: replay.dup };
-          if (replay) return { status: 409, data: { ok: false, error: 'その取引IDはもう使われているよ。もう一度試してね' } };
-          const tool = TOOL_MAP.get(body.toolId);
-          if (!tool) return { status: 404, data: { ok: false, error: 'その道具はないよ' } };
+          for (const k of ['screw', 'sparkle', 'gem']) p.profile.materials[k] -= cost[k];
+          p.profile.gear[gear.id] = cur + 1;
+          const ratio = p.maxHp > 0 ? p.hp / p.maxHp : 1;
+          p.maxHp = statsOf(p).maxHp;
+          if (!p.downed) p.hp = Math.max(1, Math.round(p.maxHp * ratio));
           const view = await balanceView(p);
-          if (p.profile.tools.includes(tool.id)) {
-            const result = { ok: true, alreadyOwned: true, profile: p.profile, ...view, txId };
-            txResults.set(txId, { accountKey: p.accountKey, kind: 'tool', fingerprint, result });
-            return { status: 200, data: result };
-          }
-          const mat = p.profile.materials;
-          if (mat.screw < tool.price.screw || mat.sparkle < tool.price.sparkle) {
-            return {
-              status: 400,
-              data: {
-                ok: false,
-                error: `素材が足りないよ（ねじ ${mat.screw}/${tool.price.screw}・きらめき ${mat.sparkle}/${tool.price.sparkle}）`,
-                profile: p.profile, ...view,
-              },
-            };
-          }
-          mat.screw -= tool.price.screw;
-          mat.sparkle -= tool.price.sparkle;
-          p.profile.tools.push(tool.id);
-          await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
-          const result = { ok: true, profile: p.profile, ...view, txId };
-          txResults.set(txId, { accountKey: p.accountKey, kind: 'tool', fingerprint, result });
-          feed(`🛠️ ${p.name} が「${tool.name}」を手に入れたよ！`);
-          return { status: 200, data: result };
-        });
-        return sendJson(res, out.status, out.data);
-      }
-
-      if (pathname === '/api/cosmetic/buy') {
-        // 衣装・見た目はコインで買える（強化には使えない）。
-        const txId = validTxId(body.txId) || ('cosmetic:' + crypto.randomBytes(8).toString('hex'));
-        const fingerprint = 'cosmetic:' + String(body.cosmeticId || '');
-        const out = await withAccountLock(p.accountKey, async () => {
-          const replay = await txReplay(txId, p.accountKey, p.discordId, 'cosmetic', fingerprint);
-          if (replay && replay.dup) return { status: 200, data: replay.dup };
-          if (replay) return { status: 409, data: { ok: false, error: 'その取引IDはもう使われているよ。もう一度試してね' } };
-          const item = COSMETIC_MAP.get(body.cosmeticId);
-          if (!item) return { status: 404, data: { ok: false, error: 'そのアイテムはないよ' } };
-          const before = await balanceView(p);
-          const owned = p.profile.cosmetics.includes(item.id);
-          if (!owned && before.balance < item.price) {
-            return {
-              status: 400,
-              data: { ok: false, error: 'コインが足りないよ', profile: p.profile, ...before },
-            };
-          }
-          const newProfile = JSON.parse(JSON.stringify(p.profile));
-          if (!owned) newProfile.cosmetics.push(item.id);
-          if (item.color) newProfile.color = item.color;
-          if (item.hat) newProfile.hat = item.hat;
           const result = {
-            ok: true, alreadyOwned: owned, profile: newProfile,
-            balance: before.balance - (owned ? 0 : item.price),
-            pendingDelta: before.pendingDelta - (owned || !p.discordId ? 0 : item.price),
-            synced: false, txId,
+            ok: true, gearId: gear.id, gearLv: cur + 1, cost,
+            profile: JSON.parse(JSON.stringify(p.profile)), ...view,
           };
-          if (!owned) {
-            const inserted = await applyCoins(p, -item.price, 'cosmetic', item.name, txId, result, fingerprint);
-            if (!inserted) return { status: 409, data: { ok: false, error: 'その取引IDはもう使われているよ。もう一度試してね' } };
+          // コイン増減なし（delta 0）でも台帳に残して再起動後も冪等にする
+          if (p.discordId) {
+            await applyCoins(p, 0, 'gear', `${gear.name}をLv${cur + 1}に強化（素材のみ）`,
+              txId, result, fingerprint);
           }
-          p.profile = newProfile;
-          p.color = newProfile.color;
+          txResults.set(txId, { accountKey: p.accountKey, kind: 'gear', fingerprint, result });
           await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
-          txResults.set(txId, { accountKey: p.accountKey, kind: 'cosmetic', fingerprint, result });
-          broadcast('move', { player: publicPlayer(p) });
           return { status: 200, data: result };
         });
         return sendJson(res, out.status, out.data);
       }
 
-
-      // ================= 街RP: 役職・仕事・犯罪・逮捕 =================
-      const rpErr = (status, error) => sendJson(res, status, { ok: false, error });
-      const distTo = (x, z) => Math.hypot(p.x - x, p.z - z);
-      const rpDur = (sec) => Math.max(300, Math.round(sec * 1000 * DURATION_SCALE));
-      const remainMin = (ms) => Math.max(1, Math.ceil(ms / 60000));
-
-      if (pathname === '/api/role/set') {
-        const role = RP.ROLE_MAP.get(body.role);
-        if (!role) return rpErr(400, 'その役職はないよ');
-        if (isJailed(p)) return rpErr(409, '刑務所にいる間は転職できないよ');
-        refreshWanted(p);
-        if (p.profile.role === role.id) {
-          return sendJson(res, 200, { ok: true, profile: p.profile, player: publicPlayer(p), rp: rpState(p) });
-        }
-        if (role.id === 'police' && p.profile.wanted > 0) {
-          return rpErr(409, '指名手配中は警察になれないよ。★が消えるまで待ってね');
-        }
-        const chk = RP.canChangeRole(p.profile, Date.now(), ROLE_COOLDOWN_MS);
-        if (!chk.ok) {
-          return rpErr(409, `転職はあと${remainMin(chk.remainMs)}分待ってね（クールダウン）`);
-        }
-        p.profile.role = role.id;
-        p.profile.roleChangedAt = Date.now();
-        p.patrolDistricts = new Set();
-        p.patrolSince = Date.now();
-        p.rpSession = null;
-        await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
-        broadcast('join', { player: publicPlayer(p) });
-        return sendJson(res, 200, { ok: true, profile: p.profile, player: publicPlayer(p), rp: rpState(p) });
-      }
-
-      // 管理者の役職任命: オンライン中のプレイヤーを選んで即時任命。
-      // 転職クールダウン無視。★持ちを警察に任命したら★は消す（恩赦）。
-      if (pathname === '/api/admin/appoint-role') {
-        if (!isAdminPlayer(p)) return rpErr(403, '管理者だけが任命できるよ');
-        const role = RP.ROLE_MAP.get(body.role);
-        if (!role) return rpErr(400, 'その役職はないよ');
-        const target = players.get(String(body.targetId || ''));
-        if (!target) return rpErr(404, 'その人は今オンラインじゃないよ');
-        if (isJailed(target)) return rpErr(409, '刑務所にいる人は任命できないよ。出所してからね');
-        refreshWanted(target);
-        const clearedWanted = role.id === 'police' ? (target.profile.wanted || 0) : 0;
-        if (clearedWanted > 0) {
-          target.profile.wanted = 0;
-          target.profile.wantedUpdatedAt = Date.now();
-          for (const n of [...npcs.values()]) {
-            if (n.kind === 'police' && n.targetPlayerId === target.id) {
-              npcs.delete(n.id);
-              broadcast('npc', { remove: n.id });
-            }
-          }
-          broadcast('rp', { kind: 'wanted', playerId: target.id, stars: 0, reason: 'appointed' });
-        }
-        if (policeEvent && policeEvent.claimedBy === target.id && role.id !== 'police') {
-          policeEvent.claimedBy = null; policeEvent.claimExpiresAt = 0;
-          broadcast('rp', { kind: 'policeEvent', event: publicPoliceEvent() });
-        }
-        target.profile.role = role.id;
-        target.profile.roleChangedAt = 0; // 任命直後でも本人が転職できるようクールダウンなし
-        target.patrolDistricts = new Set();
-        target.patrolSince = Date.now();
-        target.rpSession = null;
-        await saveProfile(target.accountKey, target.discordId, target.name, target.profile).catch(() => {});
-        broadcast('join', { player: publicPlayer(target) });
-        broadcast('rp', {
-          kind: 'appointed', playerId: target.id, role: role.id,
-          roleLabel: role.label, roleIcon: role.icon, byName: p.name,
-          clearedWanted, player: publicPlayer(target),
-        });
-        feed(`${role.icon} ${target.name} が「${role.label}」に任命されたよ！`);
-        return sendJson(res, 200, {
-          ok: true, role: role.id, clearedWanted,
-          player: publicPlayer(target),
-          rp: target.id === p.id ? rpState(p) : undefined,
-          profile: target.id === p.id ? p.profile : undefined,
-        });
-      }
-
-      if (pathname === '/api/rp/settings') {
-        p.profile.noSteal = !!body.noSteal;
-        await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
-        return sendJson(res, 200, { ok: true, profile: p.profile, rp: rpState(p) });
-      }
-
-      if (pathname === '/api/rp/state') {
-        refreshWanted(p);
-        if (p.profile.jailedUntil && p.profile.jailedUntil <= Date.now()) releaseFromJail(p);
-        const view = await balanceView(p);
-        return sendJson(res, 200, {
-          ok: true, profile: p.profile, ...view, rp: rpState(p),
-          npcs: npcList(), policeEvent: publicPoliceEvent(), player: publicPlayer(p),
-        });
-      }
-
-      if (pathname === '/api/rp/cancel') {
-        const session = p.rpSession;
-        if (session) {
-          if (session.action === 'cafe') {
-            const npc = npcs.get(session.targetId);
-            if (npc && npc.claimedBy === p.id) {
-              npc.claimedBy = null; npc.claimExpiresAt = 0;
-              broadcastNpcs([npc]);
-            }
-          }
-          if (session.action === 'police_event' && policeEvent
-              && policeEvent.claimedBy === p.id) {
-            policeEvent.claimedBy = null; policeEvent.claimExpiresAt = 0;
-            broadcast('rp', { kind: 'policeEvent', event: publicPoliceEvent() });
-          }
-          p.rpSession = null;
-        }
-        return sendJson(res, 200, { ok: true });
-      }
-
-      if (pathname === '/api/rp/start') {
-        const action = String(body.action || '');
-        const targetId = String(body.targetId || '');
-        refreshWanted(p);
-        if (isJailed(p) && action !== 'jail_labor') {
-          return rpErr(409, '刑務所にいる間はできないよ。清掃作業で刑期を短くしよう');
-        }
-        if (p.rpSession && p.rpSession.expiresAt > Date.now()) {
-          return rpErr(409, 'いまの作業を終えてからにしてね');
-        }
-        p.rpSession = null;
-        const startSession = (durationMs, extra) => {
-          p.rpSession = {
-            action, targetId, startedAt: Date.now(), durationMs,
-            expiresAt: Date.now() + 90 * 1000, ...(extra || {}),
-          };
-          return sendJson(res, 200, { ok: true, action, targetId, durationMs, ...(extra && extra.public ? extra.public : {}) });
-        };
-        const crimeGate = () => {
-          if (p.profile.role === 'police') return '警察の間は犯罪できないよ';
-          return null;
-        };
-
-        if (action === 'cafe') {
-          if (p.profile.role !== 'cafe') return rpErr(409, 'カフェ店員の役職で注文を受けられるよ（🎭役職から変更）');
-          const npc = npcs.get(targetId);
-          if (!npc || npc.kind !== 'customer') return rpErr(404, 'そのお客さんはいないよ');
-          if (npc.respawnAt) return rpErr(409, 'その席は空いているよ。次のお客さんを待ってね');
-          if (npc.claimedBy && npc.claimedBy !== p.id) return rpErr(409, '他の店員が対応中だよ');
-          if (distTo(npc.x, npc.z) > 5.5) return rpErr(400, 'お客さんの近くまで行ってね');
-          npc.claimedBy = p.id;
-          npc.claimExpiresAt = Date.now() + 90 * 1000;
-          broadcastNpcs([npc]);
-          const makeSec = npc.order.reduce((sum, id) => sum + (RP.CAFE_MENU_MAP.get(id) || {}).makeSec || 5, 0);
-          return startSession(rpDur(16 + makeSec), {
-            order: [...npc.order],
-            public: {
-              order: npc.order.map((id) => {
-                const m = RP.CAFE_MENU_MAP.get(id);
-                return { id, label: m.label, icon: m.icon };
-              }),
-              menu: RP.CAFE_MENU,
-            },
-          });
-        }
-        if (action === 'delivery_pickup') {
-          if (p.profile.role !== 'delivery') return rpErr(409, '配達員の役職で荷物を受け取れるよ（🎭役職から変更）');
-          if (p.profile.delivery) return rpErr(409, 'いまの荷物を届けてからにしてね');
-          if (distTo(RP_SPOTS.depot.x, RP_SPOTS.depot.z) > 5.5) return rpErr(400, '配達ステーションの近くまで行ってね');
-          const forced = RECIPIENT_MAP.get(process.env.CLEAN_DELIVERY_RECIPIENT_ID || '');
-          const rec = forced || RP_SPOTS.recipients[Math.floor(Math.random() * RP_SPOTS.recipients.length)];
-          const dist = Math.hypot(rec.x - RP_SPOTS.depot.x, rec.z - RP_SPOTS.depot.z);
-          p.profile.delivery = {
-            recipientId: rec.id, district: rec.district,
-            startedAt: Date.now(), dist: Math.round(dist),
-          };
-          await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
-          return sendJson(res, 200, {
-            ok: true, action, delivery: p.profile.delivery,
-            district: rec.district, districtName: districtById(rec.district).name,
-            rp: rpState(p), profile: p.profile,
-          });
-        }
-        if (action === 'police_event') {
-          if (p.profile.role !== 'police') return rpErr(409, '警察の役職で事件に対応できるよ');
-          if (!policeEvent || policeEvent.id !== targetId) return rpErr(404, 'その事件はもう終わったよ');
-          if (policeEvent.claimedBy && policeEvent.claimedBy !== p.id) return rpErr(409, '他の警察が対応中だよ');
-          if (distTo(policeEvent.x, policeEvent.z) > 5.5) return rpErr(400, '事件現場の近くまで行ってね');
-          policeEvent.claimedBy = p.id;
-          policeEvent.claimExpiresAt = Date.now() + 60 * 1000;
-          broadcast('rp', { kind: 'policeEvent', event: publicPoliceEvent() });
-          return startSession(rpDur(8));
-        }
-        if (action === 'arrest') {
-          if (p.profile.role !== 'police') return rpErr(409, '警察の役職で逮捕できるよ');
-          const target = players.get(targetId);
-          if (!target || target.id === p.id) return rpErr(404, 'その人はいないよ');
-          refreshWanted(target);
-          if (isJailed(target) || target.profile.wanted < 1) return rpErr(409, 'その人は指名手配されていないよ');
-          if (distTo(target.x, target.z) > 4.5) return rpErr(400, '相手の近くまで行ってね');
-          return startSession(rpDur(3.5));
-        }
-        if (action === 'pickpocket') {
-          const gate = crimeGate();
-          if (gate) return rpErr(409, gate);
-          if (p.profile.noSteal) return rpErr(409, 'スリ対象外設定の間はスリできないよ（🎭役職で変更）');
-          if (Date.now() - p.lastPickpocketAt < PICKPOCKET_COOLDOWN_MS) {
-            return rpErr(409, '少し間を置いてね（スリのクールダウン）');
-          }
-          const npc = npcs.get(targetId);
-          const target = players.get(targetId);
-          if (npc && npc.kind === 'townsfolk') {
-            if (distTo(npc.x, npc.z) > 4) return rpErr(400, '相手の近くまで行ってね');
-            return startSession(rpDur(RP.CRIMES.pickpocket.durationSec), { targetKind: 'npc' });
-          }
-          if (target && target.id !== p.id) {
-            if (isJailed(target)) return rpErr(409, 'その人からは取れなかったよ');
-            if (distTo(target.x, target.z) > 4) return rpErr(400, '相手の近くまで行ってね');
-            // 被害者保護: Lv3未満・対象外設定・1時間以内の再スリは不可
-            const last = p.profile.stealCooldowns[target.accountKey] || 0;
-            if (target.profile.level < 3 || target.profile.noSteal
-                || Date.now() - last < RP.CRIMES.pickpocket.victimCooldownMs) {
-              return rpErr(409, 'その人からは取れなかったよ');
-            }
-            const view = await balanceView(target);
-            const cap = RP.pickpocketCap({
-              level: target.profile.level, balance: view.balance, noSteal: target.profile.noSteal,
-            });
-            if (cap < 1) return rpErr(409, '取れそうなものがないよ');
-            return startSession(rpDur(RP.CRIMES.pickpocket.durationSec), { targetKind: 'player' });
-          }
-          return rpErr(404, 'その人はいないよ');
-        }
-        if (action === 'burglary') {
-          const gate = crimeGate();
-          if (gate) return rpErr(409, gate);
-          const house = BURGLARY_MAP.get(targetId);
-          if (!house) return rpErr(404, 'その家はないよ');
-          if (p.profile.stolenItems.length >= 20) return rpErr(409, '盗品を持ちきれないよ。先に売ってね');
-          if (Date.now() - p.profile.lastBurglaryAt < RP.CRIMES.burglary.cooldownMs) {
-            return rpErr(409, `空き巣はあと${remainMin(RP.CRIMES.burglary.cooldownMs - (Date.now() - p.profile.lastBurglaryAt))}分待ってね`);
-          }
-          if ((houseCooldowns.get(house.id) || 0) > Date.now()) {
-            return rpErr(409, 'この家は様子を見られているみたい。別の家か、時間を置いてね');
-          }
-          if (distTo(house.x, house.z) > 5.5) return rpErr(400, '家の玄関の近くまで行ってね');
-          return startSession(rpDur(RP.CRIMES.burglary.durationSec));
-        }
-        if (action === 'robbery') {
-          const gate = crimeGate();
-          if (gate) return rpErr(409, gate);
-          const shop = ROBBERY_MAP.get(targetId);
-          if (!shop) return rpErr(404, 'その店はないよ');
-          if (Date.now() - p.profile.lastRobberyAt < RP.CRIMES.robbery.cooldownMs) {
-            return rpErr(409, `強盗はあと${remainMin(RP.CRIMES.robbery.cooldownMs - (Date.now() - p.profile.lastRobberyAt))}分待ってね`);
-          }
-          if ((shopCooldowns.get(shop.id) || 0) > Date.now()) {
-            return rpErr(409, 'この店は警戒されているみたい。別の店か、時間を置いてね');
-          }
-          if (distTo(shop.x, shop.z) > 5.5) return rpErr(400, '店の入り口の近くまで行ってね');
-          return startSession(rpDur(RP.CRIMES.robbery.durationSec));
-        }
-        if (action === 'fence') {
-          const gate = crimeGate();
-          if (gate) return rpErr(409, gate);
-          if (!p.profile.stolenItems.length) return rpErr(409, '売れる盗品がないよ');
-          if (Date.now() - p.lastFenceAt < RP.CRIMES.fence.cooldownMs) {
-            return rpErr(409, '少し間を置いてね');
-          }
-          if (distTo(RP_SPOTS.fence.x, RP_SPOTS.fence.z) > 5.5) {
-            return rpErr(400, '買い取り屋の近くまで行ってね');
-          }
-          return startSession(rpDur(RP.CRIMES.fence.durationSec));
-        }
-        if (action === 'jail_labor') {
-          if (!isJailed(p)) return rpErr(409, '刑務所にいないよ');
-          if (Date.now() - p.lastJailLaborAt < 20 * 1000) return rpErr(409, '少し休んでからにしてね');
-          if (distTo(RP_SPOTS.jail.x, RP_SPOTS.jail.z) > 7) return rpErr(400, '刑務所の中に戻ってね');
-          return startSession(rpDur(6));
-        }
-        return rpErr(400, 'そのアクションはないよ');
-      }
-
-      if (pathname === '/api/rp/complete') {
-        const action = String(body.action || '');
-        const txId = validTxId(body.txId) || ('rp:' + crypto.randomBytes(8).toString('hex'));
-        const kindMap = {
-          cafe: 'cafe', delivery: 'delivery', police_event: 'police_event',
-          pickpocket: 'pickpocket', burglary: 'burglary', robbery: 'robbery',
-          fence: 'fence', arrest: 'arrest', jail_labor: 'jail_labor',
-        };
-        const kind = kindMap[action];
-        if (!kind) return rpErr(400, 'そのアクションはないよ');
-        const session = p.rpSession;
-        const targetId = String(body.targetId || (session && session.targetId) || '');
-        const fingerprint = 'rp:' + action + ':' + targetId;
-        const lockKey = (action === 'pickpocket' || action === 'arrest')
-          ? '__rp_global__' : p.accountKey;
-        const out = await withAccountLock(lockKey, async () => {
+      // ---- 消耗品・衣装の購入（コイン・txId冪等） ----
+      if (pathname === '/api/shop/buy') {
+        const item = CONSUMABLE_MAP.get(body.itemId);
+        const cosmetic = COSMETIC_MAP.get(body.itemId);
+        const target = item || cosmetic;
+        if (!target) return sendJson(res, 400, { ok: false, error: 'その商品はないよ' });
+        const txId = validTxId(body.txId);
+        if (!txId) return sendJson(res, 400, { ok: false, error: 'txId が必要だよ' });
+        const kind = item ? 'consumable' : 'cosmetic';
+        const fingerprint = kind + ':' + target.id;
+        const out = await withAccountLock(p.accountKey, async () => {
           const replay = await txReplay(txId, p.accountKey, p.discordId, kind, fingerprint);
+          if (replay && replay.conflict) return { status: 409, data: { ok: false, error: 'その取引IDはもう使われているよ。もう一度試してね' } };
           if (replay && replay.dup) return { status: 200, data: replay.dup };
-          if (replay) return { status: 409, data: { ok: false, error: 'その取引IDはもう使われているよ。もう一度試してね' } };
-          const fail = (status, error, keepSession) => {
-            if (!keepSession) p.rpSession = null;
-            return { status, data: { ok: false, error } };
-          };
-          if (action !== 'delivery') {
-            if (!session || session.action !== action || session.expiresAt <= Date.now()) {
-              return fail(409, '作業中のアクションじゃないよ');
-            }
-            if (Date.now() - session.startedAt < session.durationMs * 0.8) {
-              return fail(400, 'まだ終わってないよ', true);
-            }
+          if (cosmetic && p.profile.cosmetics.includes(cosmetic.id)) {
+            // 所有済みは着替えとして扱う（課金なし）
+            if (cosmetic.color) { p.profile.color = cosmetic.color; p.color = cosmetic.color; }
+            if (cosmetic.hat) p.profile.hat = cosmetic.hat;
+            await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
+            broadcastScope(p, 'playerHp', { player: publicPlayer(p) });
+            const view = await balanceView(p);
+            return { status: 200, data: { ok: true, owned: true, profile: p.profile, player: publicPlayer(p), ...view } };
           }
           const before = await balanceView(p);
-          // 共通の確定処理（コイン・XP・プロフィール・冪等）
-          const finish = async (delta, detail, extra, opts) => {
-            const o = opts || {};
-            if (o.xp) {
-              p.profile.xp += o.xp;
-              p.profile.level = levelFromXp(p.profile.xp);
-              if (o.roleXp) p.profile.roleXp[o.roleXp] = (p.profile.roleXp[o.roleXp] || 0) + o.xp;
-            }
-            if (o.countJob) p.profile.totalJobs += 1;
-            if (delta > 0) p.profile.totalEarned += delta;
-            const result = {
-              ok: true, action, reward: delta, xp: o.xp || 0,
-              success: o.success !== false, message: o.message || '',
-              stars: p.profile.wanted, wanted: p.profile.wanted,
-              profile: p.profile, rp: rpState(p),
-              balance: before.balance + delta,
-              pendingDelta: before.pendingDelta + (p.discordId ? delta : 0),
-              synced: false, txId, ...(extra || {}),
+          if (before.balance < target.price) {
+            return {
+              status: 400,
+              data: { ok: false, error: `コインが足りないよ（${before.balance}/${target.price}）`, ...before },
             };
-            if (delta !== 0 && !o.alreadyPaid) {
-              const inserted = await applyCoins(p, delta, kind, detail, txId, result, fingerprint);
-              if (!inserted) return { status: 409, data: { ok: false, error: 'その取引IDはもう使われているよ。もう一度試してね' } };
-            }
-            txResults.set(txId, { accountKey: p.accountKey, kind, fingerprint, result });
-            p.rpSession = null;
-            await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
-            broadcast('join', { player: publicPlayer(p) });
-            return { status: 200, data: result };
+          }
+          if (item) {
+            p.profile.consumables[item.id] = Math.min(99, (p.profile.consumables[item.id] || 0) + 1);
+          } else {
+            p.profile.cosmetics.push(cosmetic.id);
+            if (cosmetic.color) { p.profile.color = cosmetic.color; p.color = cosmetic.color; }
+            if (cosmetic.hat) p.profile.hat = cosmetic.hat;
+          }
+          const result = {
+            ok: true, itemId: target.id, price: target.price,
+            profile: JSON.parse(JSON.stringify(p.profile)),
+            balance: before.balance - target.price,
+            pendingDelta: before.pendingDelta - (p.discordId ? target.price : 0),
           };
-
-          if (action === 'cafe') {
-            const npc = npcs.get(session.targetId);
-            if (!npc || npc.kind !== 'customer' || npc.claimedBy !== p.id) {
-              return fail(409, 'そのお客さんはもういないよ');
-            }
-            if (distTo(npc.x, npc.z) > 7) return fail(400, 'お客さんから離れすぎだよ');
-            const madeIds = (Array.isArray(body.madeIds) ? body.madeIds : [])
-              .filter((id) => RP.CAFE_MENU_MAP.has(id)).slice(0, 6);
-            const r = RP.cafeReward(session.order || npc.order, madeIds);
-            npc.claimedBy = null; npc.claimExpiresAt = 0;
-            npc.respawnAt = Date.now() + randInt(20, 40) * 1000;
-            broadcastNpcs([npc]);
-            return finish(r.reward, 'カフェの注文', { perfect: r.perfect, miss: r.miss }, {
-              xp: 8, countJob: true, roleXp: 'cafe',
-              message: r.perfect ? '完璧な注文対応！お客さん大喜び' : '注文を出したよ',
-            });
-          }
-          if (action === 'delivery') {
-            const del = p.profile.delivery;
-            if (!del) return fail(409, '配達中の荷物がないよ');
-            const rec = RECIPIENT_MAP.get(del.recipientId);
-            if (!rec) { p.profile.delivery = null; return fail(409, '宛先が分からなくなったよ'); }
-            if (distTo(rec.x, rec.z) > 4.5) return fail(400, '宛先の人の近くまで行ってね', true);
-            const elapsedSec = (Date.now() - del.startedAt) / 1000;
-            const reward = RP.deliveryReward(del.dist, elapsedSec);
-            p.profile.delivery = null;
-            return finish(reward, '荷物の配達', { elapsedSec: Math.round(elapsedSec) }, {
-              xp: 10, countJob: true, roleXp: 'delivery',
-              message: '荷物を届けたよ！',
-            });
-          }
-          if (action === 'police_event') {
-            if (!policeEvent || policeEvent.id !== session.targetId
-                || policeEvent.claimedBy !== p.id) {
-              return fail(409, 'その事件はもう終わったよ');
-            }
-            if (distTo(policeEvent.x, policeEvent.z) > 7) return fail(400, '事件現場から離れすぎだよ');
-            const reward = policeEvent.reward;
-            clearPoliceEvent();
-            return finish(reward, '事件対応', {}, {
-              xp: 12, countJob: true, roleXp: 'police', message: '事件を制圧したよ！',
-            });
-          }
-          if (action === 'arrest') {
-            const target = players.get(session.targetId);
-            if (!target) return fail(404, 'その人はいないよ');
-            if (distTo(target.x, target.z) > 7) return fail(400, '相手に逃げられた…近くでもう一度逮捕してね');
-            const r = await arrestPlayer(target, p, 'player');
-            if (!r) return fail(409, 'その人は指名手配されていないよ');
-            return finish(r.reward, '逮捕', { ...r, targetName: target.name }, {
-              xp: 0, countJob: true, alreadyPaid: true,
-              message: `${target.name} を逮捕したよ！`,
-            });
-          }
-          if (action === 'pickpocket') {
-            p.lastPickpocketAt = Date.now();
-            p.profile.crimeStats.pickpocket += 1;
-            const success = rpRoll(RP.CRIMES.pickpocket.successRate);
-            if (session.targetKind === 'player') {
-              const target = players.get(session.targetId);
-              if (!target) return fail(404, 'その人はいないよ');
-              if (distTo(target.x, target.z) > 6) return fail(400, '相手から離れすぎだよ');
-              p.profile.stealCooldowns[target.accountKey] = Date.now();
-              // 古いクールダウン記録を掃除
-              for (const k of Object.keys(p.profile.stealCooldowns)) {
-                if (Date.now() - p.profile.stealCooldowns[k] > RP.CRIMES.pickpocket.victimCooldownMs) {
-                  delete p.profile.stealCooldowns[k];
-                }
-              }
-              if (!success) {
-                addStars(p, RP.CRIMES.pickpocket.starsOnFail, 'pickpocket-fail');
-                broadcast('rp', { kind: 'pickpocketVictim', playerId: target.id, success: false, amount: 0 });
-                return finish(0, 'スリ失敗', {}, { success: false, message: 'スリに失敗して気づかれた！★+1' });
-              }
-              const view = await balanceView(target);
-              const cap = RP.pickpocketCap({
-                level: target.profile.level, balance: view.balance, noSteal: target.profile.noSteal,
-              });
-              const gain = Math.min(randInt(RP.CRIMES.pickpocket.gainMin, RP.CRIMES.pickpocket.gainMax), cap);
-              if (gain < 1) return finish(0, 'スリ', {}, { success: false, message: '取れそうなものがなかったよ' });
-              await applyCoins(target, -gain, 'pickpocket_loss', 'スリ被害',
-                'steal-loss:' + txId, null, null);
-              broadcast('rp', { kind: 'pickpocketVictim', playerId: target.id, success: true, amount: gain });
-              const witnessed = rpWitnessRoll(RP.CRIMES.pickpocket.witnessRate);
-              if (witnessed) addStars(p, RP.CRIMES.pickpocket.starsOnWitness, 'pickpocket-witness');
-              return finish(gain, 'スリ', { witnessed }, {
-                xp: 5, message: witnessed ? 'スリ成功…でも目撃された！★+1' : 'スリ成功！気づかれていないみたい',
-              });
-            }
-            const npc = npcs.get(session.targetId);
-            if (!npc) return fail(404, 'その人はいないよ');
-            if (distTo(npc.x, npc.z) > 6) return fail(400, '相手から離れすぎだよ');
-            if (!success) {
-              addStars(p, RP.CRIMES.pickpocket.starsOnFail, 'pickpocket-fail');
-              return finish(0, 'スリ失敗', {}, { success: false, message: 'スリに失敗して気づかれた！★+1' });
-            }
-            const gain = randInt(RP.CRIMES.pickpocket.gainMin, RP.CRIMES.pickpocket.gainMax);
-            const witnessed = rpWitnessRoll(RP.CRIMES.pickpocket.witnessRate);
-            if (witnessed) addStars(p, RP.CRIMES.pickpocket.starsOnWitness, 'pickpocket-witness');
-            return finish(gain, 'スリ', { witnessed }, {
-              xp: 5, message: witnessed ? 'スリ成功…でも目撃された！★+1' : 'スリ成功！気づかれていないみたい',
-            });
-          }
-          if (action === 'burglary') {
-            const house = BURGLARY_MAP.get(session.targetId);
-            if (!house) return fail(404, 'その家はないよ');
-            if (distTo(house.x, house.z) > 7) return fail(400, '家から離れすぎだよ');
-            p.profile.lastBurglaryAt = Date.now();
-            p.profile.crimeStats.burglary += 1;
-            houseCooldowns.set(house.id, Date.now() + RP.CRIMES.burglary.houseCooldownMs);
-            const success = rpRoll(RP.CRIMES.burglary.successRate);
-            const alarm = rpWitnessRoll(RP.CRIMES.burglary.alarmRate);
-            if (alarm) addStars(p, RP.CRIMES.burglary.starsOnAlarm, 'burglary-alarm');
-            if (!success) {
-              return finish(0, '空き巣失敗', { alarm }, {
-                success: false,
-                message: alarm ? '空き巣に失敗して警報が鳴った！★+2' : '空き巣に失敗…何も取れなかった',
-              });
-            }
-            const item = {
-              id: crypto.randomBytes(4).toString('hex'),
-              label: RP.STOLEN_LABELS[Math.floor(Math.random() * RP.STOLEN_LABELS.length)],
-              value: randInt(RP.CRIMES.burglary.gainMin, RP.CRIMES.burglary.gainMax),
-            };
-            p.profile.stolenItems.push(item);
-            return finish(0, '空き巣', { alarm, item }, {
-              xp: 5,
-              message: alarm
-                ? `「${item.label}」を盗んだ…でも警報が鳴った！★+2`
-                : `「${item.label}」を盗んだよ。裏路地の買い取り屋で売ろう`,
-            });
-          }
-          if (action === 'robbery') {
-            const shop = ROBBERY_MAP.get(session.targetId);
-            if (!shop) return fail(404, 'その店はないよ');
-            if (distTo(shop.x, shop.z) > 7) return fail(400, '店から離れすぎだよ');
-            p.profile.lastRobberyAt = Date.now();
-            p.profile.crimeStats.robbery += 1;
-            shopCooldowns.set(shop.id, Date.now() + RP.CRIMES.robbery.shopCooldownMs);
-            const success = rpRoll(RP.CRIMES.robbery.successRate);
-            addStars(p, RP.CRIMES.robbery.stars, 'robbery');
-            spawnPoliceNpc(p, { x: 55, z: -55 });
-            feed(`🚨 ${districtById(shop.district).name}で強盗発生！犯人は指名手配★${p.profile.wanted}`);
-            if (!success) {
-              return finish(0, '強盗失敗', {}, {
-                success: false, message: '強盗に失敗…でも指名手配★+3。警察が来る、逃げて！',
-              });
-            }
-            const gain = randInt(RP.CRIMES.robbery.gainMin, RP.CRIMES.robbery.gainMax);
-            return finish(gain, '強盗', {}, {
-              xp: 5, message: '強盗成功！指名手配★+3。警察が来る、逃げて！',
-            });
-          }
-          if (action === 'fence') {
-            if (distTo(RP_SPOTS.fence.x, RP_SPOTS.fence.z) > 7) return fail(400, '買い取り屋から離れすぎだよ');
-            if (!p.profile.stolenItems.length) return fail(409, '売れる盗品がないよ');
-            p.lastFenceAt = Date.now();
-            const total = p.profile.stolenItems.reduce((sum, i) => sum + (i.value || 0), 0);
-            const count = p.profile.stolenItems.length;
-            p.profile.stolenItems = [];
-            const reward = RP.fenceValue(total);
-            const witnessed = rpWitnessRoll(RP.CRIMES.fence.witnessRate);
-            if (witnessed) addStars(p, RP.CRIMES.fence.starsOnWitness, 'fence-witness');
-            return finish(reward, '闇取引', { witnessed, count, totalValue: total }, {
-              xp: 3,
-              message: witnessed ? '盗品を売った…でも目撃された！★+1' : '盗品を売ったよ',
-            });
-          }
-          if (action === 'jail_labor') {
-            if (!isJailed(p)) return fail(409, '刑務所にいないよ');
-            p.lastJailLaborAt = Date.now();
-            p.profile.jailedUntil -= JAIL_LABOR_MS;
-            const remainingMs = Math.max(0, p.profile.jailedUntil - Date.now());
-            const r = await finish(0, '刑務所の清掃作業', { remainingMs }, {
-              message: remainingMs > 0
-                ? `清掃作業で刑期が短くなったよ（残り約${Math.ceil(remainingMs / 1000)}秒）`
-                : '清掃作業で刑期が終わったよ！',
-            });
-            if (remainingMs <= 0) releaseFromJail(p);
-            return r;
-          }
-          return fail(400, 'そのアクションはないよ');
+          const applied = await applyCoins(p, -target.price, kind,
+            `${target.name}を購入`, txId, result, fingerprint);
+          if (!applied) return { status: 409, data: { ok: false, error: 'その取引IDはもう使われているよ。もう一度試してね' } };
+          txResults.set(txId, { accountKey: p.accountKey, kind, fingerprint, result });
+          await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
+          broadcastScope(p, 'playerHp', { player: publicPlayer(p) });
+          result.player = publicPlayer(p);
+          return { status: 200, data: result };
         });
         return sendJson(res, out.status, out.data);
       }
@@ -2345,7 +2288,7 @@ const server = http.createServer(async (req, res) => {
         if (err) {
           if (rel === 'index.html') {
             res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-            return res.end('<!DOCTYPE html><html lang="ja"><meta charset="utf-8"><title>よりみちクリーン</title><body style="font-family:sans-serif;text-align:center;padding:40px">🧹 よりみちクリーン 準備中…</body></html>');
+            return res.end('<!DOCTYPE html><html lang="ja"><meta charset="utf-8"><title>よりみちダンジョン</title><body style="font-family:sans-serif;text-align:center;padding:40px">⚔️ よりみちダンジョン 準備中…</body></html>');
           }
           res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
           return res.end('not found');
@@ -2372,6 +2315,9 @@ const server = http.createServer(async (req, res) => {
 });
 
 if (require.main === module) {
-  server.listen(PORT, () => console.log(`yorimichi-clean listening on http://localhost:${PORT}`));
+  server.listen(PORT, () => console.log(`yorimichi-dungeon listening on http://localhost:${PORT}`));
 }
-module.exports = { server, players, jobs, npcs, CATALOG, APP_VERSION, maintenance };
+module.exports = {
+  server, players, parties, instances, CATALOG, APP_VERSION, maintenance,
+  normalizeProfile, defaultProfile, generateFloor, gearCost,
+};

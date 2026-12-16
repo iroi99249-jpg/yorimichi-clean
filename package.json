@@ -1,1 +1,1 @@
-{"description":"3D清掃・修理ゲーム「よりみちクリーン」（依存ゼロNode.js＋SSE）","engines":{"node":">=18"},"name":"yorimichi-clean","private":true,"scripts":{"start":"node server.js","test":"node test/test.js"},"version":"0.1.0"}
+{"description": "3Dダンジョン＋パーティゲーム「よりみちダンジョン」（依存ゼロNode.js＋SSE）", "engines": {"node": ">=18"}, "name": "yorimichi-clean", "private": true, "scripts": {"start": "node server.js", "test": "node test/test.js"}, "version": "1.0.0"}
