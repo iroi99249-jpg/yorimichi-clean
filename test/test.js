@@ -27,7 +27,8 @@ function cleanEnv(extra) {
     'CLEAN_POLICE_NPC', 'CLEAN_POLICE_EVENT_INTERVAL_MS', 'CLEAN_PATROL_INTERVAL_MS',
     'CLEAN_PICKPOCKET_COOLDOWN_MS', 'CLEAN_RP_FORCE_SUCCESS', 'CLEAN_RP_FORCE_FAIL',
     'CLEAN_RP_FORCE_WITNESS', 'CLEAN_RP_FORCE_NO_WITNESS',
-    'CLEAN_START_XP', 'CLEAN_START_COINS', 'CLEAN_DELIVERY_RECIPIENT_ID']) delete env[k];
+    'CLEAN_START_XP', 'CLEAN_START_COINS', 'CLEAN_DELIVERY_RECIPIENT_ID',
+    'CLEAN_ADMIN_DISCORD_ID']) delete env[k];
   return { ...env, ...extra };
 }
 async function startServer(port, env) {
@@ -329,6 +330,7 @@ async function main() {
     CLEAN_SPEED_MULT: '30',
     CLEAN_REQUEST_INTERVAL_MS: '60000',
     CLEAN_TICK_MS: '300',
+    CLEAN_ADMIN_DISCORD_ID: '111111111111111111',
   }));
   try {
     const base = configured.base;
@@ -420,6 +422,49 @@ async function main() {
     check('衣装購入が台帳に -300 で載る',
       pending2.data.entries.some((e) => e.txId === 'cos-tx-mint' && e.delta === -300),
       JSON.stringify(pending2.data.entries));
+
+
+    // 管理者の役職任命（クールダウン無視・非管理者は403・他者任命）
+    check('任命: 管理者は join で isAdmin=true', P.isAdmin === true, JSON.stringify({ isAdmin: P.isAdmin }));
+    await call(base, '/api/role/set', { body: { id: P.id, token: P.token, role: 'cleaner' } });
+    const appointSelf = await call(base, '/api/admin/appoint-role', {
+      body: { id: P.id, token: P.token, targetId: P.id, role: 'police' },
+    });
+    check('任命: 管理者が自分を即・警察官に任命（クールダウン無視）',
+      appointSelf.status === 200 && appointSelf.data.player.role === 'police'
+      && appointSelf.data.profile.role === 'police', JSON.stringify(appointSelf.data));
+    const user2Id = '222222222222222222';
+    const payload2 = Buffer.from(JSON.stringify({
+      id: user2Id, name: '一般人', exp: Date.now() + 900000,
+    })).toString('base64url');
+    const sig2 = crypto.createHmac('sha256', 'test-session-secret')
+      .update(payload2).digest().toString('base64url');
+    const join2 = await call(base, '/api/join', {
+      headers: { Cookie: `clean_session=${payload2}.${sig2}` }, body: {},
+    });
+    const Q = join2.data;
+    check('任命: 非管理者は isAdmin=false', join2.status === 200 && Q.isAdmin === false,
+      JSON.stringify({ isAdmin: Q.isAdmin }));
+    const appointByNonAdmin = await call(base, '/api/admin/appoint-role', {
+      body: { id: Q.id, token: Q.token, targetId: Q.id, role: 'police' },
+    });
+    check('任命: 非管理者の任命は403', appointByNonAdmin.status === 403,
+      JSON.stringify(appointByNonAdmin.data));
+    const appointOther = await call(base, '/api/admin/appoint-role', {
+      body: { id: P.id, token: P.token, targetId: Q.id, role: 'cafe' },
+    });
+    const qState = await call(base, '/api/rp/state', { body: { id: Q.id, token: Q.token } });
+    check('任命: 管理者が他者をカフェ店員に任命・即時反映',
+      appointOther.status === 200 && appointOther.data.player.role === 'cafe'
+      && qState.data.profile.role === 'cafe', JSON.stringify(appointOther.data));
+    const appointOffline = await call(base, '/api/admin/appoint-role', {
+      body: { id: P.id, token: P.token, targetId: 'no-such-player', role: 'police' },
+    });
+    check('任命: オフライン/不在の人は404', appointOffline.status === 404);
+    const appointBadRole = await call(base, '/api/admin/appoint-role', {
+      body: { id: P.id, token: P.token, targetId: Q.id, role: 'king' },
+    });
+    check('任命: ない役職は400', appointBadRole.status === 400);
 
     const logout = await call(base, '/auth/logout', { headers: cookie, body: {} });
     check('logout ok', logout.status === 200 && logout.data.ok === true);

@@ -340,6 +340,7 @@
       <button class="sideBtn" id="profBtn" title="プロフィール">👤</button>
       <button class="sideBtn" id="roleBtn" title="役職">🎭</button>
       <button class="sideBtn" id="soundBtn" title="効果音">🔊</button>
+      <button class="sideBtn hidden" id="adminBtn" title="管理者：役職任命">👑</button>
     </div>
     <div class="chip" id="clockChip">🕐 --:--</div>
   </div>
@@ -497,6 +498,7 @@ const S = {
   players: new Map(),  // id -> {data, avatar}
   npcs: new Map(),     // id -> {data, avatar}
   policeEvent: null,
+  isAdmin: false,
   cafe: null,          // カフェ注文対応中
   jobs: new Map(),     // id -> {data, prop}
   requests: new Map(), // id -> data
@@ -2521,7 +2523,7 @@ function upsertPlayer(data, isInit) {
     if (data.role !== undefined || data.wanted !== undefined) {
       entry.avatar.setRoleInfo(entry.data.role, entry.data.wanted);
     }
-    if (data.color && id !== String(S.myId)) entry.avatar.setColor(data.color);
+    if (data.color) entry.avatar.setColor(data.color);
   }
   refreshHud();
 }
@@ -2674,6 +2676,8 @@ function applyJoin(data) {
   S.heartbeatFails = 0;
   if (data.serverTime) S.serverOffset = data.serverTime - Date.now();
   S.catalog = normalizeCatalog(data.catalog);
+  S.isAdmin = !!(data.isAdmin || (data.rp && data.rp.isAdmin));
+  $('adminBtn').classList.toggle('hidden', !S.isAdmin);
   buildDistricts(S.catalog.districts);
   /* 自分と他プレイヤー */
   const keep = new Set();
@@ -2848,6 +2852,19 @@ function handleRpEvent(d) {
     if (d.event && myRole() === 'police') {
       toast(`🚨 ${esc(districtName(d.event.district))}で事件発生！駆けつけてね`, 'bad', 4600);
     }
+  } else if (d.kind === 'appointed') {
+    if (d.player) upsertPlayer(d.player, true);
+    if (mine(d.playerId)) {
+      if (S.profile) { S.profile.role = d.role; if (d.clearedWanted) S.profile.wanted = 0; }
+      const label = d.role === 'police' ? '警察官' : (d.roleLabel || '役職');
+      toast(`${esc(d.roleIcon || '👑')} ${esc(label)}に任命されました！${d.clearedWanted ? '<br>指名手配★も消えたよ' : ''}`, 'gold', 5200);
+      sfx.levelup();
+      refreshHud();
+      refreshRpState();
+    } else {
+      logLine(`${esc(d.roleIcon || '👑')} ${esc(d.player ? d.player.name : '')} が「${esc(d.roleLabel || '')}」に任命されたよ`, 'feed');
+    }
+    if (openPanel === 'admin') renderPanel();
   } else if (d.kind === 'pickpocketVictim') {
     if (mine(d.playerId)) {
       if (d.success) {
@@ -2925,6 +2942,7 @@ $('reqBtn').onclick = () => showPanel('requests');
 $('shopBtn').onclick = () => { shopTab = 'tools'; showPanel('shop'); };
 $('profBtn').onclick = () => showPanel('profile');
 $('roleBtn').onclick = () => showPanel('roles');
+$('adminBtn').onclick = () => { if (S.isAdmin) showPanel('admin'); };
 addEventListener('keydown', (e) => { if (e.key === 'Escape') hidePanel(); });
 
 function remainText(expiresAt) {
@@ -3091,6 +3109,33 @@ function renderPanel() {
     });
     const ns = el.querySelector('[data-nosteal]');
     if (ns) ns.onclick = () => toggleNoSteal(ns);
+  } else if (openPanel === 'admin') {
+    if (!S.isAdmin) { hidePanel(); return; }
+    const roleOpts = (cur) => S.catalog.roles.map((r) =>
+      `<option value="${esc(r.id)}" ${r.id === cur ? 'selected' : ''}>${esc(r.icon)} ${esc(r.label)}</option>`).join('');
+    const list = [...S.players.values()].map((e) => e.data)
+      .sort((a, b) => (String(b.id) === String(S.myId)) - (String(a.id) === String(S.myId)));
+    const cards = list.map((pl) => {
+      const cur = roleInfo(pl.role);
+      return `<div class="card">
+        <div class="cIcon">${esc(cur.icon)}</div>
+        <div class="cBody">
+          <div class="cName">${esc(pl.name)}${String(pl.id) === String(S.myId) ? ' <span style="color:#8CE99A">（自分）</span>' : ''}</div>
+          <div class="cDesc">いま: ${esc(cur.label)}${pl.wanted ? '　' + '★'.repeat(pl.wanted) : ''}${pl.jailed ? '　🚔刑務所' : ''}</div>
+          <select data-appoint-select="${esc(pl.id)}" style="margin-top:6px;width:100%;padding:9px;border-radius:10px;background:#11151C;color:#EAF6F8;border:1px solid rgba(85,214,245,.45);font-size:15px">${roleOpts(pl.role)}</select>
+        </div>
+        <button class="buyBtn" data-appoint="${esc(pl.id)}">任命する</button>
+      </div>`;
+    }).join('');
+    el.innerHTML = `
+      <div class="panelHead"><h2>👑 管理者<span class="accent">任命</span></h2>
+        <button class="closeBtn" data-close>✕</button></div>
+      <p class="panelSub">オンライン中の人を選んで役職に任命できるよ（転職クールダウン無視・即時反映）。<br>
+        ★がある人を警察に任命すると★は消えるよ。刑務所にいる人は任命できないよ。</p>
+      ${cards || '<div class="emptyNote">オンラインの人がいないよ。</div>'}`;
+    el.querySelectorAll('[data-appoint]').forEach((b) => {
+      b.onclick = () => appointRole(b.getAttribute('data-appoint'), b);
+    });
   } else if (openPanel === 'profile') {
     const p = S.profile || {};
     const me = myPlayer();
@@ -3147,6 +3192,24 @@ async function setRole(roleId, btn) {
     renderPanel();
   } catch (e) {
     toast('転職できなかったよ: ' + esc(e.message), 'bad');
+    renderPanel();
+  }
+}
+async function appointRole(targetId, btn) {
+  const sel = document.querySelector(`[data-appoint-select="${CSS.escape(String(targetId))}"]`);
+  const roleId = sel ? sel.value : 'none';
+  btn.disabled = true; btn.textContent = '任命中…';
+  try {
+    const d = await api('/api/admin/appoint-role',
+      Object.assign(auth(), { targetId, role: roleId }));
+    if (d.player) upsertPlayer(d.player, true);
+    if (String(targetId) === String(S.myId) && d.profile) applyProfile(d.profile);
+    const role = roleInfo(roleId);
+    toast(`👑 ${esc(d.player ? d.player.name : '')} を「${esc(role.label)}」に任命したよ！`, 'good');
+    sfx.good();
+    renderPanel();
+  } catch (e) {
+    toast('任命できなかったよ: ' + esc(e.message), 'bad');
     renderPanel();
   }
 }

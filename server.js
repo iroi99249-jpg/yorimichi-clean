@@ -23,7 +23,10 @@ const GAUGE_BONUS_COINS = 200;
 const COLORS = ['#55D6F5', '#FF8FAB', '#FFD166', '#8CE99A', '#B197FC', '#FFA94D', '#F1F3F5', '#63E6BE'];
 // デプロイのたびに上げる。開いている古いページは heartbeat / health の
 // version と比べて「アップデートしました。再読み込みしてください」を出す。
-const APP_VERSION = process.env.CLEAN_APP_VERSION || '2026.12.16-3';
+const APP_VERSION = process.env.CLEAN_APP_VERSION || '2026.12.16-4';
+// 役職任命できる管理者（Discord ID）。環境変数で差し替え可（テスト用）。
+const ADMIN_DISCORD_ID = (process.env.CLEAN_ADMIN_DISCORD_ID || '1113729501692698644').trim();
+const isAdminPlayer = (p) => !!(p && p.discordId && String(p.discordId) === ADMIN_DISCORD_ID);
 // メンテナンス状態。環境変数で初期ON、管理APIで実行中にON/OFFできる。
 const maintenance = {
   on: /^(1|true|on)$/i.test((process.env.CLEAN_MAINTENANCE || '').trim()),
@@ -761,6 +764,7 @@ function rpState(p) {
     stolenCount: p.profile.stolenItems.length,
     stolenValue: p.profile.stolenItems.reduce((sum, i) => sum + (i.value || 0), 0),
     patrolDistricts: p.patrolDistricts ? [...p.patrolDistricts] : [],
+    isAdmin: isAdminPlayer(p),
     serverTime: Date.now(),
   };
 }
@@ -1478,6 +1482,7 @@ const server = http.createServer(async (req, res) => {
           jobs: jobList(), gauge, requests: requestList(),
           profile, ...view, catalog: CATALOG, serverTime: Date.now(),
           rp: rpState(p), npcs: npcList(), policeEvent: publicPoliceEvent(),
+          isAdmin: isAdminPlayer(p),
           version: APP_VERSION, maintenance: maintenanceView(),
         });
       }
@@ -1832,6 +1837,53 @@ const server = http.createServer(async (req, res) => {
         await saveProfile(p.accountKey, p.discordId, p.name, p.profile).catch(() => {});
         broadcast('join', { player: publicPlayer(p) });
         return sendJson(res, 200, { ok: true, profile: p.profile, player: publicPlayer(p), rp: rpState(p) });
+      }
+
+      // 管理者の役職任命: オンライン中のプレイヤーを選んで即時任命。
+      // 転職クールダウン無視。★持ちを警察に任命したら★は消す（恩赦）。
+      if (pathname === '/api/admin/appoint-role') {
+        if (!isAdminPlayer(p)) return rpErr(403, '管理者だけが任命できるよ');
+        const role = RP.ROLE_MAP.get(body.role);
+        if (!role) return rpErr(400, 'その役職はないよ');
+        const target = players.get(String(body.targetId || ''));
+        if (!target) return rpErr(404, 'その人は今オンラインじゃないよ');
+        if (isJailed(target)) return rpErr(409, '刑務所にいる人は任命できないよ。出所してからね');
+        refreshWanted(target);
+        const clearedWanted = role.id === 'police' ? (target.profile.wanted || 0) : 0;
+        if (clearedWanted > 0) {
+          target.profile.wanted = 0;
+          target.profile.wantedUpdatedAt = Date.now();
+          for (const n of [...npcs.values()]) {
+            if (n.kind === 'police' && n.targetPlayerId === target.id) {
+              npcs.delete(n.id);
+              broadcast('npc', { remove: n.id });
+            }
+          }
+          broadcast('rp', { kind: 'wanted', playerId: target.id, stars: 0, reason: 'appointed' });
+        }
+        if (policeEvent && policeEvent.claimedBy === target.id && role.id !== 'police') {
+          policeEvent.claimedBy = null; policeEvent.claimExpiresAt = 0;
+          broadcast('rp', { kind: 'policeEvent', event: publicPoliceEvent() });
+        }
+        target.profile.role = role.id;
+        target.profile.roleChangedAt = 0; // 任命直後でも本人が転職できるようクールダウンなし
+        target.patrolDistricts = new Set();
+        target.patrolSince = Date.now();
+        target.rpSession = null;
+        await saveProfile(target.accountKey, target.discordId, target.name, target.profile).catch(() => {});
+        broadcast('join', { player: publicPlayer(target) });
+        broadcast('rp', {
+          kind: 'appointed', playerId: target.id, role: role.id,
+          roleLabel: role.label, roleIcon: role.icon, byName: p.name,
+          clearedWanted, player: publicPlayer(target),
+        });
+        feed(`${role.icon} ${target.name} が「${role.label}」に任命されたよ！`);
+        return sendJson(res, 200, {
+          ok: true, role: role.id, clearedWanted,
+          player: publicPlayer(target),
+          rp: target.id === p.id ? rpState(p) : undefined,
+          profile: target.id === p.id ? p.profile : undefined,
+        });
       }
 
       if (pathname === '/api/rp/settings') {
