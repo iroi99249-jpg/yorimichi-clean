@@ -523,13 +523,15 @@ function refreshHud() {
   if (S.player) $('myName').textContent = S.player.name || '-';
   const lv = (S.profile && S.profile.level) ?? (S.player && S.player.level) ?? 1;
   $('lvVal').textContent = lv;
-  $('coinVal').textContent = fmt(S.balance);
+  $('coinVal').textContent = S.balanceText
+    ? S.balanceText.replace(/コイン$/, '') : fmt(S.balance);
   $('pendVal').textContent = S.pendingDelta
     ? `（同期待ち ${S.pendingDelta > 0 ? '+' : ''}${fmt(S.pendingDelta)}）` : '';
 }
-function applyProfile(profile, balance, pendingDelta) {
+function applyProfile(profile, balance, pendingDelta, balanceText) {
   if (profile) S.profile = profile;
   if (Number.isFinite(balance)) S.balance = balance;
+  if (balanceText !== undefined) S.balanceText = balanceText;
   if (Number.isFinite(pendingDelta)) S.pendingDelta = pendingDelta;
   refreshHud();
   applyEquipmentVisuals();
@@ -1301,7 +1303,7 @@ async function syncState() {
       if (dartQueueBusy()) deferredMatch = d.match;
       else applyMatch(d.match, { rebuildStuck: true, keepPanel: true });
     }
-    if (d.profile) applyProfile(d.profile, d.balance, d.pendingDelta);
+    if (d.profile) applyProfile(d.profile, d.balance, d.pendingDelta, d.balanceText);
     if (Array.isArray(d.players)) S.online = d.players;
   } catch (_) {}
 }
@@ -1581,7 +1583,7 @@ function renderCustomPanel(el) {
   }).join('');
   el.innerHTML = `
     ${panelHead('🎨 カスタマイズ')}
-    <p class="panelSub">所持コイン <b>🪙 ${fmt(S.balance)}</b>。矢とフライトは投げるダーツに、ボードは配色に反映されるよ。</p>
+    <p class="panelSub">所持コイン <b>🪙 ${S.balanceText ? S.balanceText.replace(/コイン$/, '') : fmt(S.balance)}</b>。矢とフライトは投げるダーツに、ボードは配色に反映されるよ。</p>
     <div class="tabs">${CUSTOM_TABS.map(([id, label]) =>
       `<button class="tabBtn ${customTab === id ? 'active' : ''}" data-ctab="${id}">${label}</button>`).join('')}</div>
     ${cards || '<div class="emptyNote">アイテムがまだないよ</div>'}`;
@@ -1599,7 +1601,7 @@ async function buyItem(itemId, btn) {
   btn.disabled = true;
   try {
     const d = await api('/api/shop/buy', Object.assign(auth(), { itemId, txId: uuid() }));
-    applyProfile(d.profile, d.balance, d.pendingDelta);
+    applyProfile(d.profile, d.balance, d.pendingDelta, d.balanceText);
     sfx.coin();
     toast('🛒 購入したよ！「装備する」で付け替えてね', 'good');
   } catch (e) {
@@ -1643,7 +1645,7 @@ function renderRecordsPanel(el) {
       ${box('180', fmt(dp.oneEighties), '回')}
       ${box('ハットトリック', fmt(dp.hatTricks), '回')}
       ${box('投げたダーツ', fmt(thrown), '本')}
-      ${box('所持コイン', fmt(S.balance), 'コイン')}
+      ${box('所持コイン', S.balanceText ? S.balanceText.replace(/コイン$/, '') : fmt(S.balance), 'コイン')}
     </div>`;
 }
 
@@ -1858,7 +1860,7 @@ function applyJoin(data, isRejoin) {
   S.isAdmin = !!data.isAdmin;
   S.serverOffset = (data.serverTime || Date.now()) - Date.now();
   S.online = Array.isArray(data.players) ? data.players : S.online;
-  applyProfile(data.profile, data.balance, data.pendingDelta);
+  applyProfile(data.profile, data.balance, data.pendingDelta, data.balanceText);
   refreshHud();
   $('joinScreen').style.display = 'none';
   $('hud').style.display = 'block';
@@ -1923,7 +1925,7 @@ function connectEvents() {
   });
   on('feed', (d) => { logLine(esc(d.text), 'feed'); toast(esc(d.text), 'gold', 5200); });
   on('profile', (d) => {
-    if (d.profile) applyProfile(d.profile, d.balance, d.pendingDelta);
+    if (d.profile) applyProfile(d.profile, d.balance, d.pendingDelta, d.balanceText);
     if (d.player) { S.player = d.player; refreshHud(); }
   });
   es.onerror = () => {
@@ -1961,7 +1963,7 @@ setInterval(async () => {
     if (d.match !== undefined && JSON.stringify(d.match) !== JSON.stringify(S.match)) {
       applyMatchFromEvent(d.match);
     }
-    if (d.profile) applyProfile(d.profile, d.balance, d.pendingDelta);
+    if (d.profile) applyProfile(d.profile, d.balance, d.pendingDelta, d.balanceText);
     if (Array.isArray(d.players)) S.online = d.players;
   } catch (e) {
     S.heartbeatFails++;

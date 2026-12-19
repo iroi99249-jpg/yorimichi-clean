@@ -300,6 +300,10 @@ function ensureTables(cfg) {
            discord_id TEXT PRIMARY KEY, name TEXT,
            confirmed_balance INTEGER, last_sync_at INTEGER, updated_at INTEGER
          )`, []);
+      try {
+        await tursoExec(cfg,
+          'ALTER TABLE clean_wallets ADD COLUMN balance_text TEXT', []);
+      } catch (_) { /* column already exists */ }
       await tursoExec(cfg,
         `CREATE TABLE IF NOT EXISTS clean_ledger (
            tx_id TEXT PRIMARY KEY, discord_id TEXT, delta INTEGER,
@@ -454,10 +458,11 @@ const walletStore = {
          ON CONFLICT(discord_id) DO UPDATE SET name = excluded.name`,
         [user.id, user.name, Date.now()]);
       const out = await tursoExec(cfg,
-        `SELECT discord_id, name, confirmed_balance, last_sync_at
+        `SELECT discord_id, name, confirmed_balance, last_sync_at, balance_text
          FROM clean_wallets WHERE discord_id = ?`, [user.id]);
       const r = out.rows[0];
-      return { discord_id: r[0], name: r[1], confirmed_balance: r[2], last_sync_at: r[3] };
+      return { discord_id: r[0], name: r[1], confirmed_balance: r[2],
+        last_sync_at: r[3], balance_text: r[4] || null };
     }
     let w = mem.wallets.get(user.id);
     if (!w) {
@@ -548,13 +553,14 @@ const walletStore = {
       await ensureTables(cfg);
       for (const u of users) {
         await tursoExec(cfg,
-          `INSERT INTO clean_wallets (discord_id, name, confirmed_balance, last_sync_at, updated_at)
-           VALUES (?, ?, ?, ?, ?)
+          `INSERT INTO clean_wallets (discord_id, name, confirmed_balance, last_sync_at, updated_at, balance_text)
+           VALUES (?, ?, ?, ?, ?, ?)
            ON CONFLICT(discord_id) DO UPDATE SET
              name = COALESCE(excluded.name, clean_wallets.name),
              confirmed_balance = excluded.confirmed_balance,
+             balance_text = excluded.balance_text,
              last_sync_at = excluded.last_sync_at, updated_at = excluded.updated_at`,
-          [u.id, u.name || null, u.balance, now, now]);
+          [u.id, u.name || null, u.balance, now, now, u.balanceText || null]);
       }
       for (const txId of ackTxIds) {
         await tursoExec(cfg,
@@ -570,6 +576,7 @@ const walletStore = {
       }
       if (u.name) w.name = u.name;
       w.confirmed_balance = u.balance;
+      w.balance_text = u.balanceText || null;
       w.last_sync_at = now;
     }
     for (const txId of ackTxIds) {
@@ -632,6 +639,7 @@ async function balanceView(player) {
       ? null : Number(w.confirmed_balance);
     return {
       balance: (confirmed || 0) + pendingDelta,
+      balanceText: w.balance_text || null,
       pendingDelta,
       synced: confirmed !== null && pendingDelta === 0,
     };
@@ -1431,6 +1439,7 @@ const server = http.createServer(async (req, res) => {
           .map((u) => ({
             id: String(u.id), name: sanitizeText(u.name, 32) || null,
             balance: Math.max(0, Math.floor(Number(u.balance))),
+            balanceText: sanitizeText(u.balanceText, 40) || null,
           }));
         const ackTxIds = (Array.isArray(body.ackTxIds) ? body.ackTxIds : []).slice(0, 1000)
           .filter((x) => typeof x === 'string' && x.length <= 80);
